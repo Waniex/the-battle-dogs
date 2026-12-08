@@ -500,8 +500,9 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     side: 'enemy',
     bounty: 70,
     maxHp: 140,
-    damage: 14,
-    attackRange: 220,
+    damage: 12,
+    // Weiter als jeder Nahkämpfer, aber knapp unter der Pudel-Diva (190): Fernkämpfer können sie auskontern.
+    attackRange: 175,
     areaAttack: false,
     speed: 50,
     attackInterval: 1.6,
