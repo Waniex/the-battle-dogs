@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Handy im Querformat: wenig Höhe, viel Breite. Kampf und Menüs rücken hier enger zusammen. */
+@custom-variant short (@media (orientation: landscape) and (max-height: 540px));
+
 body {
   margin: 0;
   font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;

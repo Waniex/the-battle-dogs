@@ -5,11 +5,15 @@ import { LeaderboardModal, type KennelNameResult } from './components/Leaderboar
 import { PrepScreen } from './components/PrepScreen';
 import { WorldMap, currentStage, formatMultiplier, stageRewardText } from './components/WorldMap';
 import { UnitIcon } from './components/UnitIcon';
-import { UpgradeScreen } from './components/UpgradeScreen';
+import { UpgradeScreen, type UpgradeTab } from './components/UpgradeScreen';
+import { BoosterPanel } from './components/BoosterPanel';
+import { boosterCost, type BoosterId } from './game/boosters';
+import type { HouseSkinId } from './game/houseSkins';
+import { describeRankMilestone, nextRankMilestone, rankMilestoneIcon } from './game/economy';
 import { TRAIT_INFO, describeAbility } from './game/combat';
 import { DECK_SIZE, DOGS, DOG_ORDER, DOG_TAG_INFO, DOG_TAG_ORDER, ENEMIES, getDogDef } from './game/config';
 import { DOJO, DOJO_ARENA, DOJO_RANKS, dojoRankForScore } from './game/dojo';
-import { pullCapsules, type PullResult } from './game/gacha';
+import { BANNERS, bannerOfDay, pullCapsules, type BannerId, type PullResult } from './game/gacha';
 import {
   activeForm,
   activeForms,
@@ -36,7 +40,13 @@ import {
   syncArenaRating,
   battleBonuses,
   battleUpgrades,
+  buyBoosters,
+  buyHouseSkin,
+  selectHouseSkin,
   computeBattleReward,
+  donateToShrine,
+  kennelRank,
+  payRankRewards,
   computeDojoReport,
   computeEventReward,
   createDefaultProgress,
@@ -149,16 +159,21 @@ type BattleTarget =
 
 type Screen =
   | { name: 'map' }
-  | { name: 'upgrades' }
+  | { name: 'upgrades'; tab?: UpgradeTab }
   | { name: 'gacha' }
   | { name: 'events' }
   | { name: 'arena' }
   | { name: 'season' }
   | { name: 'prep'; target: BattleTarget }
-  | { name: 'battle'; target: BattleTarget };
+  | { name: 'battle'; target: BattleTarget; boosters: BoosterId[] };
+
+/** Booster gibt es in Kampagnen-Stages und Event-Kämpfen; Dojo, Saison und Arena bleiben fair. */
+function targetAllowsBoosters(target: BattleTarget): boolean {
+  return target.kind === 'stage' || target.kind === 'event';
+}
 
 function targetKey(target: BattleTarget): string {
-  if (target.kind === 'stage') return `-star`;
+  if (target.kind === 'stage') return `${target.stage.id}-star${target.star}`;
   if (target.kind === 'event') return target.event.id;
   if (target.kind === 'arena') return `arena-${target.opponent.id}-${target.opponent.revengeOf ?? 'fight'}`;
   return target.kind;
@@ -185,6 +200,15 @@ function formatDate(iso: string): string {
     ? date.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' })
     : '–';
 }
+
+/** Kacheln der Hauptnavigation: gleiche Höhe im Raster; Titel dürfen umbrechen, Unterzeilen werden gekürzt. */
+const MENU_TILE =
+  'relative flex h-full w-full min-w-0 items-center gap-2 rounded-xl border-4 border-stone-900 px-2.5 py-2 text-left font-black shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none sm:px-3 short:py-1.5';
+const MENU_TILE_ICON = 'shrink-0 text-2xl short:text-xl';
+const MENU_TILE_TITLE = 'block text-sm sm:text-base lg:text-lg short:text-sm';
+const MENU_TILE_SUB = 'block truncate text-[10px] sm:text-xs';
+const MENU_TILE_ALERT =
+  'absolute -right-2 -top-2 grid h-6 w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-xs font-black text-white';
 
 const NO_REWARD: BattleReward = {
   xp: 0,
@@ -262,11 +286,30 @@ export default function App() {
 
   const [, setMuteVersion] = useState(0);
 
+  /** Meldung über frisch ausgezahlte Knochenpakete des Zwinger-Rangs; null = keine. */
+  const [rankToast, setRankToast] = useState<string | null>(null);
+  /** In der Kampfvorbereitung gewählte Booster; bezahlt wird erst beim Start. */
+  const [boosterChoice, setBoosterChoice] = useState<BoosterId[]>([]);
+
+  /** Speichert einen neuen Stand und zahlt dabei fällige Zwinger-Rang-Pakete automatisch aus. */
   const commit = useCallback((next: Progress) => {
-    progressRef.current = next;
-    setProgress(next);
-    saveProgress(next);
+    const payout = payRankRewards(next);
+    progressRef.current = payout.progress;
+    setProgress(payout.progress);
+    saveProgress(payout.progress);
+    if (payout.packs.length > 0) {
+      const bones = payout.packs.reduce((sum, pack) => sum + pack.amount, 0);
+      const rank = payout.packs[payout.packs.length - 1].rank;
+      setRankToast(`🏅 Zwinger-Rang ${rank} erreicht: +${bones.toLocaleString('de-DE')} 🦴 Knochenpaket!`);
+    }
   }, []);
+
+  // Die Rang-Meldung verschwindet nach ein paar Sekunden von selbst.
+  useEffect(() => {
+    if (!rankToast) return;
+    const timer = window.setTimeout(() => setRankToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [rankToast]);
 
   // ---------------------------------------------------------------- Event-Kalender
   /** Simulierter Wochentag zum Testen der Events; null = echter Kalender. Wird nicht gespeichert. */
@@ -319,14 +362,14 @@ export default function App() {
     await submitDojoScore(current.id, next.kennelName, best);
   }, []);
 
-  /** Lädt den aktuellen Stand im Hintergrund hoch, sofern angemeldet und kein Konflikt offen ist. */
-  const syncCloud = useCallback(
-    (next: Progress) => {
-      const current = accountRef.current;
-      if (current && !conflictRef.current) cloudSync.push(current.id, next);
-    },
-    [cloudSync],
-  );
+  /**
+   * Lädt den aktuellen Stand im Hintergrund hoch, sofern angemeldet und kein Konflikt offen ist.
+   * Hochgeladen wird immer der zuletzt gespeicherte Stand, inklusive automatisch ausgezahlter Rang-Pakete.
+   */
+  const syncCloud = useCallback(() => {
+    const current = accountRef.current;
+    if (current && !conflictRef.current) cloudSync.push(current.id, progressRef.current);
+  }, [cloudSync]);
 
   /** Nach dem Login: Cloud leer → hochladen, gleich → nichts tun, verschieden → Spieler fragen. */
   const reconcileWithCloud = useCallback(
@@ -399,14 +442,14 @@ export default function App() {
 
   const handleUseLocal = useCallback(() => {
     showConflict(null);
-    syncCloud(progressRef.current);
+    syncCloud();
   }, [showConflict, syncCloud]);
 
   const handleClaimDaily = useCallback((): DailyClaim | null => {
     const result = claimDaily(progressRef.current, localDateString(new Date()));
     if (!result) return null;
     commit(result.progress);
-    syncCloud(result.progress);
+    syncCloud();
     sound.unlock();
     if (result.claim.reward.day === DAILY_DAYS) sound.capsuleOpen('ultra');
     else sound.handle({ type: 'upgrade' });
@@ -428,11 +471,30 @@ export default function App() {
     setMuteVersion((version) => version + 1);
   }, [sound]);
 
-  const muteBar = (
-    <div className="flex w-full justify-end px-4 pt-3">
+  const rankToastView = rankToast && (
+    <div
+      role="status"
+      className="fixed left-1/2 top-4 z-[60] -translate-x-1/2 animate-bounce rounded-xl border-4 border-stone-900 bg-yellow-300 px-4 py-2 text-center text-sm font-black text-stone-900 shadow-[0_4px_0_0_#1c1917]"
+    >
+      {rankToast}
+    </div>
+  );
+
+  /** Feste Kopfleiste der Unterseiten: Zurück immer erreichbar, ohne ans Seitenende zu scrollen. */
+  const topBar = (label: string, onBack: () => void) => (
+    <div className="sticky top-0 z-30 flex w-full items-center justify-between gap-2 border-b-2 border-stone-900/15 bg-amber-50/95 px-3 py-2 backdrop-blur sm:px-4 short:py-1">
+      {rankToastView}
+      <button
+        type="button"
+        onClick={onBack}
+        className="rounded-xl border-4 border-stone-900 bg-white px-3 py-1 text-sm font-black text-stone-900 shadow-[0_3px_0_0_#1c1917] transition hover:bg-stone-100 active:translate-y-0.5 active:shadow-none"
+      >
+        ← {label}
+      </button>
       <MuteButton muted={sound.muted} onToggle={toggleMute} />
     </div>
   );
+  const backToMap = () => setScreen({ name: 'map' });
 
   // ---------------------------------------------------------------- Live-Ticker, Rudel und Verteidigungs-Log
 
@@ -531,13 +593,19 @@ export default function App() {
   }, [screen.name, refreshClan, refreshDefenseLog]);
 
   const handleBattleEnd = useCallback(
-    (stage: StageDef, star: StarLevel, won: boolean, enemyBaseHpRatio: number): BattleReward => {
+    (
+      stage: StageDef,
+      star: StarLevel,
+      won: boolean,
+      enemyBaseHpRatio: number,
+      boosters: ReadonlyArray<BoosterId>,
+    ): BattleReward => {
       const current = progressRef.current;
-      const reward = computeBattleReward(current, stage, won, enemyBaseHpRatio, Math.random, star);
+      const reward = computeBattleReward(current, stage, won, enemyBaseHpRatio, Math.random, star, boosters);
       let next = applyBattleReward(current, stage.id, won, reward, star);
       if (won) next = withClanPoints(next, 'campaign', 0, CLAN.campaignWin);
       commit(next);
-      if (won) syncCloud(next);
+      if (won) syncCloud();
       return reward;
     },
     [commit, syncCloud, withClanPoints],
@@ -549,7 +617,7 @@ export default function App() {
       const reward = computeEventReward(current, event, won, enemyBaseHpRatio);
       const next = applyEventReward(current, reward);
       commit(next);
-      if (won) syncCloud(next);
+      if (won) syncCloud();
       if (reward.unlockedDog) sound.capsuleOpen('ultra');
       if (won && event.kind === 'crazedBoss' && event.boss) publishTicker(crazedBossDraft(ENEMIES[event.boss].name));
       return reward;
@@ -608,7 +676,7 @@ export default function App() {
       if (localClanPoints > 0) next = addLocalClanPoints(next, localClanPoints, new Date());
       if (demoRevenge && won && revengeOf) next = markAvenged(next, revengeOf);
       commit(next);
-      syncCloud(next);
+      syncCloud();
       if (outcome && current && next.kennelName && next.arenaDefense.length > 0) {
         void saveDefense(current.id, next.kennelName, defenseSnapshot(next)).catch(() => undefined);
       }
@@ -630,7 +698,7 @@ export default function App() {
       sound.unlock();
       sound.capsuleOpen(reward.tier === 'top10' ? 'ultra' : 'super');
       commit(next);
-      syncCloud(next);
+      syncCloud();
     },
     [commit, sound, syncCloud],
   );
@@ -644,7 +712,7 @@ export default function App() {
       sound.unlock();
       sound.handle({ type: 'upgrade' });
       commit(next);
-      syncCloud(next);
+      syncCloud();
       return null;
     },
     [commit, sound, syncCloud],
@@ -656,14 +724,14 @@ export default function App() {
     sound.unlock();
     sound.handle({ type: 'upgrade' });
     commit(next);
-    syncCloud(next);
+    syncCloud();
   }, [commit, sound, syncCloud]);
 
   const handleJoinLocalClan = useCallback(
     (clan: ClanSummary) => {
       const next = setLocalClan(progressRef.current, joinDemoClan(clan, new Date()));
       commit(next);
-      syncCloud(next);
+      syncCloud();
     },
     [commit, syncCloud],
   );
@@ -671,7 +739,7 @@ export default function App() {
   const handleLeaveLocalClan = useCallback(() => {
     const next = setLocalClan(progressRef.current, null);
     commit(next);
-    syncCloud(next);
+    syncCloud();
   }, [commit, syncCloud]);
 
   const handleClaimClanChest = useCallback(
@@ -681,7 +749,7 @@ export default function App() {
       sound.unlock();
       sound.capsuleOpen(tier >= 4 ? 'ultra' : 'super');
       commit(next);
-      syncCloud(next);
+      syncCloud();
       return true;
     },
     [commit, sound, syncCloud],
@@ -710,7 +778,7 @@ export default function App() {
       }
       commit(next);
       // Ein Dojo-Durchgang endet immer mit Wertung und Belohnung, daher wie ein Sieg synchronisieren.
-      syncCloud(next);
+      syncCloud();
       // Neuer persönlicher Rekord: automatisch in die globale Bestenliste. Scheitert der Upload,
       // holt ihn das nächste Öffnen der Bestenliste nach.
       if (report.newHighscore) void uploadBestScore(next).catch(() => undefined);
@@ -725,7 +793,7 @@ export default function App() {
       const next = setKennelName(progressRef.current, name);
       if (!next) return { saved: false, message: 'Dieser Zwinger-Name ist nicht erlaubt.' };
       commit(next);
-      syncCloud(next);
+      syncCloud();
       try {
         await uploadBestScore(next);
         return { saved: true, message: null };
@@ -734,6 +802,54 @@ export default function App() {
       }
     },
     [commit, syncCloud, uploadBestScore],
+  );
+
+  const handleDonate = useCallback(
+    (amount: number) => {
+      const next = donateToShrine(progressRef.current, amount);
+      if (!next) return;
+      sound.unlock();
+      sound.capsuleOpen('super');
+      commit(next);
+      syncCloud();
+    },
+    [commit, sound, syncCloud],
+  );
+
+  /** Kauft einen Hütten-Skin (und rüstet ihn aus) oder rüstet einen bereits gekauften aus. */
+  const handleHouseSkin = useCallback(
+    (id: HouseSkinId) => {
+      const current = progressRef.current;
+      if (current.houseSkins.includes(id)) {
+        const next = selectHouseSkin(current, id);
+        if (next) commit(next);
+        return;
+      }
+      const next = buyHouseSkin(current, id);
+      if (!next) return;
+      sound.unlock();
+      sound.capsuleOpen('super');
+      commit(next);
+      syncCloud();
+    },
+    [commit, sound, syncCloud],
+  );
+
+  /** Bezahlt die gewählten Booster und startet den Kampf; ohne genug Knochen passiert nichts. */
+  const handleStartBattle = useCallback(
+    (target: BattleTarget, boosters: BoosterId[]) => {
+      const chosen = targetAllowsBoosters(target) ? boosters : [];
+      if (chosen.length > 0) {
+        const next = buyBoosters(progressRef.current, chosen, target.kind === 'stage');
+        if (!next) return;
+        commit(next);
+        syncCloud();
+      }
+      sound.unlock();
+      setBoosterChoice([]);
+      setScreen({ name: 'battle', target, boosters: chosen });
+    },
+    [commit, sound, syncCloud],
   );
 
   const handlePurchase = useCallback(
@@ -763,7 +879,7 @@ export default function App() {
         sound.unlock();
         sound.capsuleOpen('ultra');
         commit(next);
-        syncCloud(next);
+        syncCloud();
         publishTicker(trueFormDraft(id, totalDogLevel(next, id)));
       }
     },
@@ -814,12 +930,12 @@ export default function App() {
   );
 
   const handlePull = useCallback(
-    (kind: 'single' | 'multi'): PullResult[] | null => {
-      const outcome = pullCapsules(progressRef.current, kind, Math.random);
+    (kind: 'single' | 'multi', banner: BannerId): PullResult[] | null => {
+      const outcome = pullCapsules(progressRef.current, kind, Math.random, banner, new Date());
       if (!outcome) return null;
       // Sofort speichern, damit bezahlte Kapseln nie verloren gehen.
       commit(outcome.progress);
-      syncCloud(outcome.progress);
+      syncCloud();
       publishTicker(ultraPullDraft(outcome.results.map((result) => result.id)));
       return outcome.results;
     },
@@ -882,6 +998,7 @@ export default function App() {
     const mode = target.kind === 'dojo' || target.kind === 'season' ? 'DOJO' : target.kind === 'arena' ? 'ARENA' : 'CAMPAIGN';
     return (
       <main className="min-h-screen bg-amber-50">
+        {rankToastView}
         <GameScreen
           key={targetKey(target)}
           sound={sound}
@@ -893,8 +1010,10 @@ export default function App() {
           bonuses={target.kind === 'season' ? seasonBonuses(rule, battleBonuses(progress)) : battleBonuses(progress)}
           attachment={battleAttachment(progress)}
           arenaDefense={target.kind === 'arena' ? target.opponent.defense : undefined}
-          onBattleEnd={(won, ratio) => {
-            if (target.kind === 'stage') return handleBattleEnd(target.stage, target.star, won, ratio);
+          boosters={screen.boosters}
+          houseSkin={progress.houseSkin}
+          onBattleEnd={(won, ratio, boosters) => {
+            if (target.kind === 'stage') return handleBattleEnd(target.stage, target.star, won, ratio, boosters);
             if (target.kind === 'event') return handleEventEnd(target.event, won, ratio);
             return NO_REWARD;
           }}
@@ -968,9 +1087,24 @@ export default function App() {
       startLabel = 'Dojo betreten';
     }
     const isArena = target.kind === 'arena';
+    const boostersAllowed = targetAllowsBoosters(target);
+    const chosenBoosters = boostersAllowed ? boosterChoice : [];
+    const boosterTotal = boosterCost(chosenBoosters);
+    const deckError =
+      target.kind === 'season'
+        ? seasonDeckError(rule, progress.deck, forms)
+        : target.kind === 'stage'
+          ? stageDeckError(target.stage, progress.deck)
+          : null;
+    const boosterError =
+      boosterTotal > progress.bones ? `Für die Booster fehlen ${boosterTotal - progress.bones} Goldene Knochen.` : null;
+    if (boosterTotal > 0) startLabel = `${startLabel} (🦴 ${boosterTotal})`;
     return (
       <div className="min-h-screen bg-amber-50">
-        {muteBar}
+        {topBar(home.label, () => {
+          setBoosterChoice([]);
+          setScreen(home.screen);
+        })}
         {conflictDialog}
         <PrepScreen
           progress={progress}
@@ -992,13 +1126,21 @@ export default function App() {
               </section>
             ) : undefined
           }
-          blockedReason={
-            target.kind === 'season'
-              ? seasonDeckError(rule, progress.deck, forms)
-              : target.kind === 'stage'
-                ? stageDeckError(target.stage, progress.deck)
-                : null
+          boosters={
+            boostersAllowed ? (
+              <BoosterPanel
+                bones={progress.bones}
+                selected={chosenBoosters}
+                stageBattle={target.kind === 'stage'}
+                onToggle={(id) =>
+                  setBoosterChoice((current) =>
+                    current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
+                  )
+                }
+              />
+            ) : undefined
           }
+          blockedReason={deckError ?? boosterError}
           eligible={
             target.kind === 'season'
               ? (id) => isDogAllowed(rule, id, forms[id])
@@ -1013,11 +1155,11 @@ export default function App() {
           onMove={handleMoveDeck}
           onSetDeck={handleSetDeck}
           onSelectAttachment={handleSelectAttachment}
-          onStart={() => {
-            sound.unlock();
-            setScreen({ name: 'battle', target });
+          onStart={() => handleStartBattle(target, chosenBoosters)}
+          onBack={() => {
+            setBoosterChoice([]);
+            setScreen(home.screen);
           }}
-          onBack={() => setScreen(home.screen)}
         />
       </div>
     );
@@ -1026,7 +1168,7 @@ export default function App() {
   if (screen.name === 'arena') {
     return (
       <div className="min-h-screen bg-amber-50">
-        {muteBar}
+        {topBar('Zur Karte', backToMap)}
         {conflictDialog}
         {authOpen && !conflict && (
           <AuthModal
@@ -1035,7 +1177,7 @@ export default function App() {
             syncStatus={syncStatus}
             onSignedIn={handleSignedIn}
             onSignOut={handleSignOut}
-            onSyncNow={() => syncCloud(progressRef.current)}
+            onSyncNow={() => syncCloud()}
             kennelName={progress.kennelName}
             onSetKennelName={handleSetKennelName}
             onClose={() => setAuthOpen(false)}
@@ -1057,7 +1199,7 @@ export default function App() {
             setScreen({ name: 'prep', target: { kind: 'arena', opponent, arena: arenaStage(opponent) } });
           }}
           onRequestLogin={() => setAuthOpen(true)}
-          onBack={() => setScreen({ name: 'map' })}
+          onBack={backToMap}
         />
       </div>
     );
@@ -1066,7 +1208,7 @@ export default function App() {
   if (screen.name === 'season') {
     return (
       <div className="min-h-screen bg-amber-50">
-        {muteBar}
+        {topBar('Zur Karte', backToMap)}
         {conflictDialog}
         <SeasonScreen
           progress={progress}
@@ -1074,7 +1216,7 @@ export default function App() {
           online={isCloudConfigured}
           onPrepare={() => setScreen({ name: 'prep', target: { kind: 'season' } })}
           onClaim={handleClaimSeason}
-          onBack={() => setScreen({ name: 'map' })}
+          onBack={backToMap}
         />
       </div>
     );
@@ -1083,7 +1225,7 @@ export default function App() {
   if (screen.name === 'events') {
     return (
       <div className="min-h-screen bg-amber-50">
-        {muteBar}
+        {topBar('Zur Karte', backToMap)}
         {conflictDialog}
         <EventCalendar
           progress={progress}
@@ -1093,7 +1235,7 @@ export default function App() {
           onSimulate={setSimulatedDay}
           onPrepare={(event) => setScreen({ name: 'prep', target: { kind: 'event', event } })}
           onOpenDojo={() => setScreen({ name: 'prep', target: { kind: 'dojo' } })}
-          onBack={() => setScreen({ name: 'map' })}
+          onBack={backToMap}
         />
       </div>
     );
@@ -1102,17 +1244,21 @@ export default function App() {
   if (screen.name === 'upgrades') {
     return (
       <div className="min-h-screen bg-amber-50">
-        {muteBar}
+        {topBar('Zur Karte', backToMap)}
         {conflictDialog}
         <UpgradeScreen
+          key={screen.tab ?? 'dogs'}
           progress={progress}
+          initialTab={screen.tab}
+          onDonate={handleDonate}
+          onHouseSkin={handleHouseSkin}
           onPurchase={handlePurchase}
           onSetForm={handleSetForm}
           onUnlockTrueForm={handleUnlockTrueForm}
           onUpgradeAttachment={handleUpgradeAttachment}
           onSelectAttachment={handleSelectAttachment}
           onReset={() => commit(createDefaultProgress())}
-          onBack={() => setScreen({ name: 'map' })}
+          onBack={backToMap}
         />
       </div>
     );
@@ -1121,14 +1267,14 @@ export default function App() {
   if (screen.name === 'gacha') {
     return (
       <div className="min-h-screen bg-amber-50">
-        {muteBar}
+        {topBar('Zur Karte', backToMap)}
         {conflictDialog}
         <GachaScreen
           progress={progress}
           sound={sound}
           onPull={handlePull}
           onRedeem={handleRedeem}
-          onBack={() => setScreen({ name: 'map' })}
+          onBack={backToMap}
         />
       </div>
     );
@@ -1164,9 +1310,12 @@ export default function App() {
     : '☁️ Account / Cloud-Save';
   const dojoRank = dojoRankForScore(progress.dojoHighscore);
   const dojoTraits = stageTraits(DOJO_ARENA);
+  const rank = kennelRank(progress);
+  const upcomingMilestone = nextRankMilestone(rank);
 
   return (
-    <main className="flex min-h-screen flex-col items-center gap-5 bg-amber-50 p-4 text-stone-900 sm:p-6">
+    <main className="flex min-h-screen flex-col items-center gap-4 bg-amber-50 p-3 text-stone-900 sm:gap-5 sm:p-6 short:gap-3 short:p-3">
+      {rankToastView}
       <LiveTicker online={isCloudConfigured} localEvents={ownTicker} />
       <div className="-mb-3 flex w-full items-center justify-between gap-2">
         <button
@@ -1212,7 +1361,7 @@ export default function App() {
           syncStatus={syncStatus}
           onSignedIn={handleSignedIn}
           onSignOut={handleSignOut}
-          onSyncNow={() => syncCloud(progressRef.current)}
+          onSyncNow={() => syncCloud()}
           kennelName={progress.kennelName}
           onSetKennelName={handleSetKennelName}
           onClose={() => setAuthOpen(false)}
@@ -1252,112 +1401,163 @@ export default function App() {
         />
       )}
       <div className="text-center">
-        <h1 className="text-5xl font-black tracking-tight sm:text-6xl">
+        <h1 className="text-4xl font-black tracking-tight sm:text-6xl short:text-3xl">
           The Battle <span className="text-orange-500">Dogs</span>
         </h1>
-        <p className="mt-2 text-lg font-semibold text-stone-600">
+        <p className="mt-2 text-base font-semibold text-stone-600 sm:text-lg short:mt-0 short:text-sm">
           Verteidige die Hundehütte und zerlege den Riesen-Staubsauger.
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        <div className="rounded-xl border-4 border-stone-900 bg-yellow-300 px-4 py-2 text-xl font-black tabular-nums shadow-[0_4px_0_0_#1c1917]">
-          ⭐ {progress.xp} XP
+      <div className="flex w-full max-w-6xl flex-col gap-3 short:gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+          <div className="rounded-xl border-4 border-stone-900 bg-yellow-300 px-4 py-1.5 text-lg font-black tabular-nums shadow-[0_4px_0_0_#1c1917] sm:text-xl">
+            ⭐ {progress.xp} XP
+          </div>
+          <div className="rounded-xl border-4 border-stone-900 bg-amber-300 px-4 py-1.5 text-lg font-black tabular-nums shadow-[0_4px_0_0_#1c1917] sm:text-xl">
+            🦴 {progress.bones}
+          </div>
         </div>
-        <div className="rounded-xl border-4 border-stone-900 bg-amber-300 px-4 py-2 text-xl font-black tabular-nums shadow-[0_4px_0_0_#1c1917]">
-          🦴 {progress.bones}
-        </div>
-        <BigButton variant="secondary" onClick={() => setScreen({ name: 'upgrades' })}>
-          Zwinger &amp; Upgrades
-        </BigButton>
-        <BigButton onClick={() => setScreen({ name: 'gacha' })}>
-          {spareCount > 0 ? `Kapseln (${spareCount} Duplikate)` : 'Kapseln'}
-        </BigButton>
-        <button
-          type="button"
-          onClick={() => setScreen({ name: 'events' })}
-          className="flex items-center gap-2 rounded-xl border-4 border-stone-900 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
-          style={{ backgroundColor: EVENT_INFO[WEEKDAY_EVENTS[eventDay]].color }}
-        >
-          <span className="text-2xl" aria-hidden>
-            📅
-          </span>
-          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-            <span className="block text-lg">Event-Kalender</span>
-            <span className="block text-xs">
-              Heute: {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].icon} {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].name}
-            </span>
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setScreen({ name: 'arena' })}
-          aria-label={openRevenges > 0 ? `Zwinger-Arena, ${openRevenges} offene Rache` : 'Zwinger-Arena'}
-          className="relative flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-orange-400 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
-        >
-          <span className="text-2xl" aria-hidden>
-            ⚔️
-          </span>
-          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-            <span className="block text-lg">Zwinger-Arena</span>
-            <span className="block text-xs tabular-nums">
-              {openRevenges > 0 ? `💢 ${openRevenges}× Rache offen` : `🏆 ${progress.arenaRating} Arena-Punkte`}
-            </span>
-          </span>
-          {openRevenges > 0 && (
-            <span className="absolute -right-2 -top-2 grid h-6 w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-xs font-black text-white">
-              !
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setClanOpen(true)}
-          className="relative flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-emerald-500 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
-        >
-          {clanView ? (
-            <PawCrest color={clanView.clan.color} size="h-9 w-9 text-base" />
-          ) : (
-            <span className="text-2xl" aria-hidden>
-              🐾
-            </span>
-          )}
-          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-            <span className="block text-lg">Rudel-Clan</span>
-            <span className="block text-xs tabular-nums">
-              {clanView
-                ? `[${clanView.clan.tag}] · ${pointsForWeek(clanView.weekly, seasonId(new Date())).toLocaleString('de-DE')} Rudel-Punkte`
-                : 'Beitreten oder gründen'}
-            </span>
-          </span>
-          {clanChestReady && (
-            <span className="absolute -right-2 -top-2 grid h-6 w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-xs font-black text-white">
-              !
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setScreen({ name: 'season' })}
-          className="relative flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-fuchsia-500 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
-        >
-          <span className="text-2xl" aria-hidden>
-            🏆
-          </span>
-          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-            <span className="block text-lg">Dojo-Saison</span>
-            <span className="block text-xs">
-              {seasonId(new Date())} · Regel {seasonRule(new Date()).id}: {seasonRule(new Date()).name}
-            </span>
-          </span>
-          {seasonRewardReady && (
-            <span className="absolute -right-2 -top-2 grid h-6 w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-xs font-black text-white">
-              !
-            </span>
-          )}
-        </button>
-      </div>
 
+        {/* Hauptnavigation: gleich große Kacheln, 2 Spalten im Hochformat, 4 auf breiten Bildschirmen. */}
+        <nav className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3 short:gap-2">
+          <button
+            type="button"
+            onClick={() => setScreen({ name: 'upgrades' })}
+            className={`${MENU_TILE} bg-white text-stone-900`}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              🏠
+            </span>
+            <span className="min-w-0 leading-tight">
+              <span className={MENU_TILE_TITLE}>Zwinger &amp; Upgrades</span>
+              <span className={MENU_TILE_SUB}>Hunde, Labor, Schrein, Design</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setScreen({ name: 'upgrades', tab: 'rank' })}
+            title={upcomingMilestone ? describeRankMilestone(upcomingMilestone) : 'Alle Meilensteine erreicht'}
+            className={`${MENU_TILE} bg-sky-300 text-stone-900`}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              🏅
+            </span>
+            <span className="min-w-0 leading-tight">
+              <span className={`${MENU_TILE_TITLE} tabular-nums`}>Zwinger-Rang {rank}</span>
+              <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                {upcomingMilestone
+                  ? `${rankMilestoneIcon(upcomingMilestone.kind)} bei Rang ${upcomingMilestone.rank} · noch ${upcomingMilestone.rank - rank}`
+                  : 'Alle Meilensteine erreicht'}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setScreen({ name: 'gacha' })}
+            className={`${MENU_TILE} bg-yellow-300 text-stone-900`}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              🎁
+            </span>
+            <span className="min-w-0 leading-tight">
+              <span className={MENU_TILE_TITLE}>Kapseln</span>
+              <span className={MENU_TILE_SUB}>
+                {spareCount > 0
+                  ? `${spareCount} Duplikate einlösbar`
+                  : `Fokus: ${BANNERS[bannerOfDay(new Date())].icon} ${BANNERS[bannerOfDay(new Date())].name}`}
+              </span>
+            </span>
+            {spareCount > 0 && <span className={MENU_TILE_ALERT}>!</span>}
+          </button>
+          <button
+            type="button"
+            onClick={() => setScreen({ name: 'events' })}
+            className={`${MENU_TILE} text-white`}
+            style={{ backgroundColor: EVENT_INFO[WEEKDAY_EVENTS[eventDay]].color }}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              📅
+            </span>
+            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+              <span className={MENU_TILE_TITLE}>Event-Kalender</span>
+              <span className={MENU_TILE_SUB}>
+                Heute: {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].icon} {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].name}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setScreen({ name: 'arena' })}
+            aria-label={openRevenges > 0 ? `Zwinger-Arena, ${openRevenges} offene Rache` : 'Zwinger-Arena'}
+            className={`${MENU_TILE} bg-orange-400 text-white`}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              ⚔️
+            </span>
+            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+              <span className={MENU_TILE_TITLE}>Zwinger-Arena</span>
+              <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                {openRevenges > 0 ? `💢 ${openRevenges}× Rache offen` : `🏆 ${progress.arenaRating} Arena-Punkte`}
+              </span>
+            </span>
+            {openRevenges > 0 && <span className={MENU_TILE_ALERT}>!</span>}
+          </button>
+          <button
+            type="button"
+            onClick={() => setClanOpen(true)}
+            className={`${MENU_TILE} bg-emerald-500 text-white`}
+          >
+            {clanView ? (
+              <PawCrest color={clanView.clan.color} size="h-9 w-9 shrink-0 text-base" />
+            ) : (
+              <span className={MENU_TILE_ICON} aria-hidden>
+                🐾
+              </span>
+            )}
+            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+              <span className={MENU_TILE_TITLE}>Rudel-Clan</span>
+              <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                {clanView
+                  ? `[${clanView.clan.tag}] · ${pointsForWeek(clanView.weekly, seasonId(new Date())).toLocaleString('de-DE')} Rudel-Punkte`
+                  : 'Beitreten oder gründen'}
+              </span>
+            </span>
+            {clanChestReady && <span className={MENU_TILE_ALERT}>!</span>}
+          </button>
+          <button
+            type="button"
+            onClick={() => setScreen({ name: 'season' })}
+            className={`${MENU_TILE} bg-fuchsia-500 text-white`}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              🏆
+            </span>
+            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+              <span className={MENU_TILE_TITLE}>Dojo-Saison</span>
+              <span className={MENU_TILE_SUB}>
+                {seasonId(new Date())} · Regel {seasonRule(new Date()).id}: {seasonRule(new Date()).name}
+              </span>
+            </span>
+            {seasonRewardReady && <span className={MENU_TILE_ALERT}>!</span>}
+          </button>
+          <button
+            type="button"
+            onClick={() => setLeaderboardOpen(true)}
+            className={`${MENU_TILE} bg-stone-800 text-white`}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              📊
+            </span>
+            <span className="min-w-0 leading-tight">
+              <span className={MENU_TILE_TITLE}>Bestenliste</span>
+              <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                Dojo-Rekord {progress.dojoHighscore.toLocaleString('de-DE')}
+              </span>
+            </span>
+          </button>
+        </nav>
+      </div>
       {/* Kartenansicht */}
       <WorldMap
         progress={progress}

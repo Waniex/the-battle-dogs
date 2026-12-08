@@ -20,6 +20,7 @@ import {
   STAGES,
   STAGE_IDS,
   STAR_LEVEL_INFO,
+  TREASURE_FIND_CHANCE,
   computeWorldBonuses,
   isStageId,
   rollTreasure,
@@ -48,6 +49,26 @@ import {
   type LocalClan,
 } from './clan';
 import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, StageId, WorldNumber } from './types';
+import { boosterCost, isBoosterAvailable, type BoosterId } from './boosters';
+import { DEFAULT_HOUSE_SKIN, HOUSE_SKINS, HOUSE_SKIN_ORDER, isHouseSkinId, type HouseSkinId } from './houseSkins';
+import {
+  DOG_LEVEL_CAP,
+  MAX_TECH_LEVEL,
+  RANK_STEP,
+  SHRINE_DONATIONS,
+  SHRINE_MAX_LEVEL,
+  TECH_ORDER,
+  rankBonePacks,
+  rankBonuses,
+  shrineLevelFor,
+  shrineTagBonus,
+  techUpgradeCost,
+  tieredUpgradeCost,
+  treasureNoseBonus,
+  xpCollarMultiplier,
+  type RankMilestone,
+  type TechId,
+} from './economy';
 
 /**
  * Meta-Fortschritt zwischen den Kämpfen: XP, Goldene Knochen, Hunde-Besitz, Level,
@@ -55,22 +76,28 @@ import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, S
  * das Speichern übernimmt src/storage.ts, das Kapsel-Ziehen src/game/gacha.ts.
  */
 
-export const MAX_UPGRADE_LEVEL = 10;
 /** So viele Bonus-Level aus Duplikaten kann ein Hund höchstens sammeln. */
 export const MAX_PLUS_LEVEL = 10;
 /** Startgeschenk an Goldenen Knochen. */
 export const START_BONES = 1500;
 
-export type UpgradeKey = DogId | 'house' | 'regen';
-
-export const UPGRADE_ORDER: ReadonlyArray<UpgradeKey> = [...DOG_ORDER, 'house', 'regen'];
+/** Hunde-Level oder eine Technologie im Labor. */
+export type UpgradeKey = DogId | TechId;
 
 export interface UpgradeLevels {
   dogs: Record<DogId, number>;
-  /** Hundehütten-HP. */
+  /** Hundehütten-Panzerung (Hütten-HP), Stufe 1 bis MAX_TECH_LEVEL. */
   house: number;
-  /** Leckerli-Regeneration. */
+  /** Fressnapf-Turbo (Leckerli-Regeneration), Stufe 1 bis MAX_TECH_LEVEL. */
   regen: number;
+  /** Leckerli-Silo, Stufe 0 bis MAX_TECH_LEVEL. */
+  silo: number;
+  /** Wissenschafts-Halsband, Stufe 0 bis MAX_TECH_LEVEL. */
+  xpCollar: number;
+  /** Schatz-Spürnase, Stufe 0 bis MAX_TECH_LEVEL. */
+  treasureNose: number;
+  /** Turm-Kühlung, Stufe 0 bis MAX_TECH_LEVEL. */
+  towerCooling: number;
 }
 
 export interface Progress {
@@ -134,6 +161,14 @@ export interface Progress {
   localClan: LocalClan | null;
   /** Wochen, deren Sonntags-Truhe schon geöffnet wurde. */
   clanChestClaims: string[];
+  /** Höchster Zwinger-Rang-Meilenstein, dessen Knochenpaket schon ausgezahlt wurde. */
+  rankRewardsPaid: number;
+  /** Insgesamt am XP-Opferschrein gespendete XP. */
+  shrineXp: number;
+  /** Gekaufte Hundehütten-Skins; die Standard-Hütte ist immer dabei. */
+  houseSkins: HouseSkinId[];
+  /** Ausgerüsteter Hütten-Skin. */
+  houseSkin: HouseSkinId;
 }
 
 /** Alle Verrückten Hunde, die es geben kann. */
@@ -193,6 +228,10 @@ export interface BattleSetup {
   attachment: { id: AttachmentId; level: number };
   /** Arena: Verteidigungs-Team des Gegners in Spawn-Reihenfolge. */
   arenaDefense?: ReadonlyArray<ArenaDefenseEntry>;
+  /** Für diesen Kampf gekaufte Kampf-Booster. */
+  boosters?: ReadonlyArray<BoosterId>;
+  /** Design der eigenen Hütte; fehlt = Standard-Hundehütte. */
+  houseSkin?: HouseSkinId;
 }
 
 /** Ein Schatz-Fund nach einem Sieg. */
@@ -217,7 +256,7 @@ export interface BattleReward {
   dogTags: Partial<Record<DogTagKind, number>>;
 }
 
-const UPGRADE_BASE_COST: Record<UpgradeKey, number> = {
+const DOG_BASE_COST: Record<DogId, number> = {
   dackel: 30,
   mops: 40,
   windhund: 50,
@@ -229,11 +268,19 @@ const UPGRADE_BASE_COST: Record<UpgradeKey, number> = {
   husky: 75,
   cerberus: 110,
   goldwachhund: 90,
+  donnerterrier: 55,
+  felsdogge: 80,
+  sturmspitz: 105,
+  saebelzahn: 55,
+  mammut: 85,
+  raptor: 75,
+  trex: 115,
+  cyberpinscher: 80,
+  anubis: 130,
+  fenrir: 130,
   crazed_dackel: 45,
   crazed_mops: 55,
   crazed_windhund: 65,
-  house: 50,
-  regen: 60,
 };
 
 function dogRecord<T>(value: (id: DogId) => T): Record<DogId, T> {
@@ -243,7 +290,7 @@ function dogRecord<T>(value: (id: DogId) => T): Record<DogId, T> {
 }
 
 export function createDefaultUpgrades(): UpgradeLevels {
-  return { dogs: dogRecord(() => 1), house: 1, regen: 1 };
+  return { dogs: dogRecord(() => 1), house: 1, regen: 1, silo: 0, xpCollar: 0, treasureNose: 0, towerCooling: 0 };
 }
 
 export function createDefaultForms(): Record<DogId, DogForm> {
@@ -296,6 +343,10 @@ export function createDefaultProgress(): Progress {
     arenaAvenged: [],
     localClan: null,
     clanChestClaims: [],
+    rankRewardsPaid: 0,
+    shrineXp: 0,
+    houseSkins: [DEFAULT_HOUSE_SKIN],
+    houseSkin: DEFAULT_HOUSE_SKIN,
   };
 }
 
@@ -306,9 +357,108 @@ export function setKennelName(progress: Progress, raw: string): Progress | null 
   return { ...progress, kennelName: name };
 }
 
-/** Welt-Boni, die der Fortschritt in jeden Kampf mitnimmt. */
+/**
+ * Welt-Boni aus den Schätzen plus die dauerhaften Boni der erreichten Zwinger-Rang-Meilensteine
+ * und des ausgerüsteten Hütten-Skins.
+ */
 export function battleBonuses(progress: Progress): WorldBonuses {
-  return computeWorldBonuses(progress.treasures);
+  const world = computeWorldBonuses(progress.treasures);
+  const rank = rankBonuses(kennelRank(progress));
+  const skin = HOUSE_SKINS[progress.houseSkin];
+  return {
+    ...world,
+    startTreats: world.startTreats + rank.startTreats,
+    dogHp: world.dogHp + rank.dogHp,
+    dogAtk: world.dogAtk + rank.dogAtk,
+    critDamage: world.critDamage + skin.critDamage,
+    cooldown: world.cooldown * (1 - skin.cooldown),
+  };
+}
+
+// ---------------------------------------------------------------- Hütten-Design
+
+/** Kauft einen Hütten-Skin und rüstet ihn gleich aus; null, wenn er schon gehört oder die Knochen fehlen. */
+export function buyHouseSkin(progress: Progress, id: HouseSkinId): Progress | null {
+  if (progress.houseSkins.includes(id)) return null;
+  const cost = HOUSE_SKINS[id].cost;
+  if (progress.bones < cost) return null;
+  return { ...progress, bones: progress.bones - cost, houseSkins: [...progress.houseSkins, id], houseSkin: id };
+}
+
+/** Rüstet einen gekauften Hütten-Skin aus; null, wenn er nicht im Besitz ist. */
+export function selectHouseSkin(progress: Progress, id: HouseSkinId): Progress | null {
+  if (!progress.houseSkins.includes(id)) return null;
+  return { ...progress, houseSkin: id };
+}
+
+// ---------------------------------------------------------------- Zwinger-Rang
+
+/** Zwinger-Rang: Summe der Gesamtlevel aller eigenen Hunde. */
+export function kennelRank(progress: Progress): number {
+  return progress.owned.reduce((sum, id) => sum + totalDogLevel(progress, id), 0);
+}
+
+/** Ergebnis der automatischen Meilenstein-Auszahlung. */
+export interface RankPayout {
+  progress: Progress;
+  /** Neu ausgezahlte Knochenpakete (leer, wenn nichts fällig war). */
+  packs: RankMilestone[];
+}
+
+/** Zahlt alle fälligen Knochenpakete der Zwinger-Rang-Meilensteine aus; jedes Paket genau einmal. */
+export function payRankRewards(progress: Progress): RankPayout {
+  const rank = kennelRank(progress);
+  const packs = rankBonePacks(progress.rankRewardsPaid, rank);
+  if (packs.length === 0) return { progress, packs };
+  return {
+    progress: {
+      ...progress,
+      bones: progress.bones + packs.reduce((sum, pack) => sum + pack.amount, 0),
+      rankRewardsPaid: packs[packs.length - 1].rank,
+    },
+    packs,
+  };
+}
+
+// ---------------------------------------------------------------- XP-Opferschrein
+
+export function shrineLevel(progress: Progress): number {
+  return shrineLevelFor(progress.shrineXp);
+}
+
+/** Spendet XP am Schrein; null, wenn die XP fehlen, die Stufe unbekannt ist oder der Schrein schon voll ist. */
+export function donateToShrine(progress: Progress, amount: number): Progress | null {
+  if (!SHRINE_DONATIONS.includes(amount) || progress.xp < amount) return null;
+  if (shrineLevel(progress) >= SHRINE_MAX_LEVEL) return null;
+  return { ...progress, xp: progress.xp - amount, shrineXp: progress.shrineXp + amount };
+}
+
+// ---------------------------------------------------------------- Kampf-Booster
+
+/**
+ * Bezahlt die Booster für den nächsten Kampf. Liefert null, wenn ein Booster doppelt gewählt ist,
+ * in diesem Kampf nicht wirken kann oder die Goldenen Knochen nicht reichen.
+ */
+export function buyBoosters(progress: Progress, boosters: ReadonlyArray<BoosterId>, stageBattle: boolean): Progress | null {
+  if (new Set(boosters).size !== boosters.length) return null;
+  if (boosters.some((id) => !isBoosterAvailable(id, stageBattle))) return null;
+  const cost = boosterCost(boosters);
+  if (progress.bones < cost) return null;
+  return { ...progress, bones: progress.bones - cost };
+}
+
+/** XP-Faktor aus dem Wissenschafts-Halsband. */
+export function xpFactor(progress: Progress): number {
+  return xpCollarMultiplier(progress.upgrades.xpCollar) + HOUSE_SKINS[progress.houseSkin].xp;
+}
+
+/** Fundchance für Welt-Schätze bei Wiederholungs-Siegen, erhöht durch die Schatz-Spürnase (höchstens 100 %). */
+export function treasureFindChance(progress: Progress): number {
+  return Math.min(1, TREASURE_FIND_CHANCE + treasureNoseBonus(progress.upgrades.treasureNose));
+}
+
+function scaleXp(progress: Progress, xp: number): number {
+  return Math.round(xp * xpFactor(progress));
 }
 
 // ---------------------------------------------------------------- Level und Werte
@@ -318,26 +468,13 @@ export function dogStatMultiplier(level: number): number {
   return 1 + 0.12 * (level - 1);
 }
 
-/** HP der Hundehütte: +20 % pro Level. */
-export function houseHpMultiplier(level: number): number {
-  return 1 + 0.2 * (level - 1);
+export function isTechKey(key: UpgradeKey): key is TechId {
+  return (TECH_ORDER as ReadonlyArray<string>).includes(key);
 }
 
-/** Leckerli-Regeneration: +8 % pro Level. */
-export function regenMultiplier(level: number): number {
-  return 1 + 0.08 * (level - 1);
-}
-
-export function upgradeMultiplier(key: UpgradeKey, level: number): number {
-  if (key === 'house') return houseHpMultiplier(level);
-  if (key === 'regen') return regenMultiplier(level);
-  return dogStatMultiplier(level);
-}
-
+/** Gekauftes Hunde-Level bzw. Stufe einer Technologie. */
 export function getUpgradeLevel(upgrades: UpgradeLevels, key: UpgradeKey): number {
-  if (key === 'house') return upgrades.house;
-  if (key === 'regen') return upgrades.regen;
-  return upgrades.dogs[key];
+  return isTechKey(key) ? upgrades[key] : upgrades.dogs[key];
 }
 
 /** Gesamtlevel eines Hundes: gekauftes Level plus Bonus-Level. */
@@ -351,29 +488,33 @@ export function battleUpgrades(progress: Progress): UpgradeLevels {
     dogs: dogRecord((id) => totalDogLevel(progress, id)),
     house: progress.upgrades.house,
     regen: progress.upgrades.regen,
+    silo: progress.upgrades.silo,
+    xpCollar: progress.upgrades.xpCollar,
+    treasureNose: progress.upgrades.treasureNose,
+    towerCooling: progress.upgrades.towerCooling,
   };
 }
 
-/** XP-Kosten für den Schritt von level auf level + 1; null beim Maximal-Level. */
-export function upgradeCost(key: UpgradeKey, level: number): number | null {
-  if (level >= MAX_UPGRADE_LEVEL) return null;
-  return Math.round((UPGRADE_BASE_COST[key] * Math.pow(level, 1.2)) / 10) * 10;
-}
-
-function isDogKey(key: UpgradeKey): key is DogId {
-  return key !== 'house' && key !== 'regen';
+/**
+ * XP-Kosten für das nächste Level eines Hundes bzw. die nächste Stufe einer Technologie; null am Maximum.
+ * Hunde zahlen nach ihrem Gesamtlevel: Bonus-Level aus Duplikaten überspringen die günstigen Stufen,
+ * und bei Level 50 ist Schluss.
+ */
+export function upgradeCost(progress: Progress, key: UpgradeKey): number | null {
+  if (isTechKey(key)) return techUpgradeCost(key, progress.upgrades[key]);
+  const total = totalDogLevel(progress, key);
+  if (total >= DOG_LEVEL_CAP) return null;
+  return tieredUpgradeCost(DOG_BASE_COST[key], total);
 }
 
 /** Kauft ein Upgrade und liefert den neuen Fortschritt, oder null, wenn es nicht geht. */
 export function purchaseUpgrade(progress: Progress, key: UpgradeKey): Progress | null {
-  if (isDogKey(key) && !progress.owned.includes(key)) return null;
-  const level = getUpgradeLevel(progress.upgrades, key);
-  const cost = upgradeCost(key, level);
+  if (!isTechKey(key) && !progress.owned.includes(key)) return null;
+  const cost = upgradeCost(progress, key);
   if (cost === null || progress.xp < cost) return null;
   const upgrades: UpgradeLevels = { ...progress.upgrades, dogs: { ...progress.upgrades.dogs } };
-  if (key === 'house') upgrades.house = level + 1;
-  else if (key === 'regen') upgrades.regen = level + 1;
-  else upgrades.dogs[key] = level + 1;
+  if (isTechKey(key)) upgrades[key] += 1;
+  else upgrades.dogs[key] += 1;
   return { ...progress, xp: progress.xp - cost, upgrades };
 }
 
@@ -523,7 +664,12 @@ export function moveDeckDog(progress: Progress, id: DogId, direction: -1 | 1): P
 /** XP, die ein Duplikat beim Eintauschen bringt. */
 export function duplicateXp(id: DogId): number {
   const rarity = DOGS[id].rarity;
-  return rarity === 'ultra' ? 1000 : rarity === 'super' ? 400 : 150;
+  return rarity === 'legend' ? 2500 : rarity === 'ultra' ? 1000 : rarity === 'super' ? 400 : 150;
+}
+
+/** Ob ein Duplikat noch als Bonus-Level eingelöst werden kann (höchstens +10 und Gesamtlevel 50). */
+export function canRedeemLevel(progress: Progress, id: DogId): boolean {
+  return progress.plusLevels[id] < MAX_PLUS_LEVEL && totalDogLevel(progress, id) < DOG_LEVEL_CAP;
 }
 
 /**
@@ -534,7 +680,7 @@ export function redeemSpare(progress: Progress, id: DogId, choice: 'level' | 'xp
   if (progress.spares[id] <= 0) return null;
   const spares = { ...progress.spares, [id]: progress.spares[id] - 1 };
   if (choice === 'xp') return { ...progress, spares, xp: progress.xp + duplicateXp(id) };
-  if (progress.plusLevels[id] >= MAX_PLUS_LEVEL) return null;
+  if (!canRedeemLevel(progress, id)) return null;
   return { ...progress, spares, plusLevels: { ...progress.plusLevels, [id]: progress.plusLevels[id] + 1 } };
 }
 
@@ -592,6 +738,8 @@ export function starsEarned(progress: Progress, stageId: StageId): 0 | StarLevel
  * Niederlage: Trostpreis bis zu 30 % der XP, je nach Schaden an der Gegner-Basis; keine Knochen, kein Schatz.
  * Auf 2★ und 3★ gibt es die einfache Stage-Belohnung, beim ersten Sieg auf der Stufe zusätzlich deren
  * Extra-Knochen und Hundemarken; der Schatz kann wie bei jedem Wiederholungs-Sieg gefunden werden.
+ * Alle XP wachsen mit dem Wissenschafts-Halsband, die Fundchance mit der Schatz-Spürnase;
+ * der 100%-Schatz-Radar macht aus jedem Sieg einen Gold-Fund.
  * `random` liefert Zahlen in [0, 1) und wird nur für den Schatz-Wurf benutzt.
  */
 export function computeBattleReward(
@@ -601,14 +749,17 @@ export function computeBattleReward(
   enemyBaseHpRatio: number,
   random: () => number = Math.random,
   star: StarLevel = 1,
+  boosters: ReadonlyArray<BoosterId> = [],
 ): BattleReward {
+  const radar = boosters.includes('treasureRadar');
+  const findChance = treasureFindChance(progress);
   if (won && star > 1) {
     const firstClear = !clearedAt(progress, star).includes(stage.id);
     const bonus = STAR_LEVEL_INFO[star];
-    const quality = rollTreasure(random, false);
+    const quality = radar ? 3 : rollTreasure(random, false, findChance);
     const previous = progress.treasures[stage.id] ?? null;
     return {
-      xp: stage.xpReward,
+      xp: scaleXp(progress, stage.xpReward),
       bones: stage.boneReward + (firstClear ? bonus.firstClearBones : 0),
       firstClear,
       unlockedDog: null,
@@ -622,7 +773,7 @@ export function computeBattleReward(
   if (!won) {
     const damageDone = Math.max(0, Math.min(1, 1 - enemyBaseHpRatio));
     return {
-      xp: Math.round((stage.xpReward * 0.3 * damageDone) / 5) * 5,
+      xp: scaleXp(progress, Math.round((stage.xpReward * 0.3 * damageDone) / 5) * 5),
       bones: 0,
       firstClear: false,
       unlockedDog: null,
@@ -633,10 +784,10 @@ export function computeBattleReward(
   const firstClear = !progress.clearedStages.includes(stage.id);
   const factor = firstClear ? 2 : 1;
   const unlock = stage.unlocksDog;
-  const quality = rollTreasure(random, firstClear);
+  const quality = radar ? 3 : rollTreasure(random, firstClear, findChance);
   const previous = progress.treasures[stage.id] ?? null;
   return {
-    xp: stage.xpReward * factor,
+    xp: scaleXp(progress, stage.xpReward * factor),
     bones: stage.boneReward * factor,
     firstClear,
     unlockedDog: unlock && !progress.owned.includes(unlock) ? unlock : null,
@@ -700,7 +851,7 @@ export function computeEventReward(
   if (!won) {
     const damageDone = Math.max(0, Math.min(1, 1 - enemyBaseHpRatio));
     return {
-      xp: Math.round((event.xpReward * 0.3 * damageDone) / 5) * 5,
+      xp: scaleXp(progress, Math.round((event.xpReward * 0.3 * damageDone) / 5) * 5),
       bones: 0,
       firstClear: false,
       unlockedDog: null,
@@ -709,12 +860,13 @@ export function computeEventReward(
     };
   }
   const dogTags: Partial<Record<DogTagKind, number>> = { ...event.tagDrops };
-  if (event.bonusTag && random() < event.bonusTag.chance) {
+  // Der XP-Opferschrein erhöht die Chance auf die Bonus-Marke.
+  if (event.bonusTag && random() < Math.min(1, event.bonusTag.chance + shrineTagBonus(shrineLevel(progress)))) {
     dogTags[event.bonusTag.kind] = (dogTags[event.bonusTag.kind] ?? 0) + 1;
   }
   const newCrazed = event.crazedDog && !progress.crazedDogs.includes(event.crazedDog) ? event.crazedDog : null;
   return {
-    xp: event.xpReward,
+    xp: scaleXp(progress, event.xpReward),
     bones: event.boneReward,
     firstClear: newCrazed !== null,
     unlockedDog: newCrazed,
@@ -953,7 +1105,7 @@ export function computeDojoReport(
     newHighscore: points > progress.dojoHighscore,
     previousHighscore: progress.dojoHighscore,
     newRanks,
-    xp: rank.xp,
+    xp: scaleXp(progress, rank.xp),
     bones: (rank.bones + newRanks.reduce((sum, candidate) => sum + candidate.milestoneBones, 0)) * boneFactor,
     boneFactor,
   };
@@ -1012,6 +1164,11 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.max(min, Math.min(max, number));
 }
 
+/** Rundet auf einen Zwinger-Rang-Meilenstein ab (0, 25, 50, …). */
+function floorToRankStep(rank: number): number {
+  return rank - (rank % RANK_STEP);
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
@@ -1025,6 +1182,10 @@ export function sanitizeProgress(raw: unknown): Progress {
   const data = asRecord(raw);
   const rawUpgrades = asRecord(data.upgrades);
   const rawDogs = asRecord(rawUpgrades.dogs);
+  // Ab v8: Hütten-Skins; die Standard-Hütte gehört jedem.
+  const houseSkins = HOUSE_SKIN_ORDER.filter(
+    (id) => id === DEFAULT_HOUSE_SKIN || (Array.isArray(data.houseSkins) && (data.houseSkins as unknown[]).includes(id)),
+  );
   const rawPlus = asRecord(data.plusLevels);
   const rawSpares = asRecord(data.spares);
   const rawForms = asRecord(data.forms);
@@ -1060,16 +1221,22 @@ export function sanitizeProgress(raw: unknown): Progress {
   const clearedStages = sanitizeClearedStages(data.clearedStages);
 
   const dojoHighscore = clampInt(data.dojoHighscore, 0, Number.MAX_SAFE_INTEGER, 0);
+  const plusLevels = dogRecord((id) => clampInt(rawPlus[id], 0, MAX_PLUS_LEVEL, 0));
   return {
     xp: clampInt(data.xp, 0, Number.MAX_SAFE_INTEGER, 0),
     // Ältere Stände ohne Knochen bekommen das Startgeschenk nachträglich.
     bones: clampInt(data.bones, 0, Number.MAX_SAFE_INTEGER, START_BONES),
+    // Ab v8: Gesamtlevel bis 50 und das Technologie-Labor; neue Technologien starten bei Stufe 0.
     upgrades: {
-      dogs: dogRecord((id) => clampInt(rawDogs[id], 1, MAX_UPGRADE_LEVEL, 1)),
-      house: clampInt(rawUpgrades.house, 1, MAX_UPGRADE_LEVEL, 1),
-      regen: clampInt(rawUpgrades.regen, 1, MAX_UPGRADE_LEVEL, 1),
+      dogs: dogRecord((id) => clampInt(rawDogs[id], 1, DOG_LEVEL_CAP - plusLevels[id], 1)),
+      house: clampInt(rawUpgrades.house, 1, MAX_TECH_LEVEL, 1),
+      regen: clampInt(rawUpgrades.regen, 1, MAX_TECH_LEVEL, 1),
+      silo: clampInt(rawUpgrades.silo, 0, MAX_TECH_LEVEL, 0),
+      xpCollar: clampInt(rawUpgrades.xpCollar, 0, MAX_TECH_LEVEL, 0),
+      treasureNose: clampInt(rawUpgrades.treasureNose, 0, MAX_TECH_LEVEL, 0),
+      towerCooling: clampInt(rawUpgrades.towerCooling, 0, MAX_TECH_LEVEL, 0),
     },
-    plusLevels: dogRecord((id) => clampInt(rawPlus[id], 0, MAX_PLUS_LEVEL, 0)),
+    plusLevels,
     owned,
     spares: dogRecord((id) => clampInt(rawSpares[id], 0, 9999, 0)),
     clearedStages,
@@ -1115,6 +1282,11 @@ export function sanitizeProgress(raw: unknown): Progress {
     clanChestClaims: Array.isArray(data.clanChestClaims)
       ? [...new Set((data.clanChestClaims as unknown[]).filter(isSeasonId))].sort().reverse().slice(0, SEASON_CLAIMS_KEPT)
       : [],
+    // Ab v8: ältere Stände haben noch keine Rang-Pakete abgeholt und nichts am Schrein gespendet.
+    rankRewardsPaid: floorToRankStep(clampInt(data.rankRewardsPaid, 0, Number.MAX_SAFE_INTEGER, 0)),
+    shrineXp: clampInt(data.shrineXp, 0, Number.MAX_SAFE_INTEGER, 0),
+    houseSkins,
+    houseSkin: isHouseSkinId(data.houseSkin) && houseSkins.includes(data.houseSkin) ? data.houseSkin : DEFAULT_HOUSE_SKIN,
   };
 }
 

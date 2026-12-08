@@ -1,4 +1,4 @@
-# The Battle Dogs – v7.0 Endgame: Welten 4 bis 6
+# The Battle Dogs – v8.0 Wirtschaft, Legend-Gacha und Hütten-Design
 
 2D-Lane-Defense mit Hunden. React + TypeScript + Tailwind für Menü und HUD,
 eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedural.
@@ -8,6 +8,67 @@ Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHu
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
 
+## Legend-Gacha, Kapsel-Banner und Hütten-Design (v8.0, Schritt 2)
+
+- **Neue Seltenheit „Legend Selten“** (0,5 %, hellblau-kristallene Kapsel mit eigener Fanfare). Legend-Hunde
+  zählen wie Ultra-Seltene als „Uber“ (Stage-Regel NO_UBER, Live-Ticker), ein Duplikat bringt 2.500 XP und die
+  True Form kostet 4 Gold- und 2 Regenbogen-Marken.
+- **10 neue Banner-Hunde**, jeder mit Normal-, Evolutions- (Level 10) und True-Form-Optik (Level 20):
+
+  | Banner | Hunde |
+  |---|---|
+  | ⚡ Elementar-Wächter (Konter gegen Fliegend und Gepanzert) | Donner-Terrier (Selten), Fels-Dogge (Super), Sturm-Spitz (Ultra) |
+  | 🦖 Urzeit-Bestien (Flächenschaden und Boss-Killer) | Säbelzahn-Boxer (Selten), Mammut-Neufundländer (Super), Raptor-Terrier (Super), T-Rex-Bulldogge (Ultra) |
+  | 🌌 Cyber- & Götter-Rudel | Cyber-Pinscher (Super), **Kosmischer Anubis-Wächter** (Legend), **Mecha-Fenrir der Weltenfresser** (Legend) |
+
+  Der Anubis schießt einen Fernkampf-Strahl mit 100 % Einfrieren und 3× Schaden gegen Bosse und Katzen. Der
+  Fenrir ist ein extrem schneller Krit-Panzerbrecher (60 % Krit) und immun gegen alle Statuseffekte (neue
+  Fähigkeit `STATUS_IMMUNE`).
+- **3 rotierende Kapsel-Banner** (`src/game/gacha.ts`): Jedes Banner enthält die allgemeinen Kapsel-Hunde plus
+  seine eigenen Fokus-Hunde, die es nur dort gibt. 50 % jeder Seltenheit fallen auf die Fokus-Hunde, im Banner des
+  Tages 75 %. Das Tages-Banner wechselt um Mitternacht, alle drei sind jederzeit wählbar. Legend-Seltene gibt es nur
+  im Cyber- & Götter-Banner.
+- **Hütten-Design** (neuer Tab im Zwinger-Menü, `src/game/houseSkins.ts`): Für Goldene Knochen gibt es dauerhafte
+  Skins, die im Kampf gezeichnet werden. Nur der ausgerüstete Skin bringt seinen Bonus:
+
+  | Skin | Preis | Bonus |
+  |---|---|---|
+  | 🏠 Standard-Hundehütte | gratis | – |
+  | 🌃 Cyber-Neon-Bunker | 1.000 🦴 | +5 % kritischer Schaden für alle Hunde |
+  | 🏯 Goldener Kaiser-Palast | 2.500 🦴 | +10 % XP aus allen Kämpfen |
+  | 🚀 Galaktisches Raumschiff | 5.000 🦴 | −10 % Abklingzeit für alle Einheiten |
+
+Alte Spielstände bekommen die Standard-Hütte; die neuen Hunde starten mit Level 1 und ohne Duplikate.
+## Wirtschafts-Rebalance, Tech-Labor und Kampf-Booster (v8.0, Schritt 1)
+
+Alle Kurven und Werte stehen in `src/game/economy.ts` und `src/game/boosters.ts`.
+
+- **Level 50:** Hunde steigen bis Gesamtlevel 50 (gekaufte Level plus Plus-Level aus Duplikaten). Die
+  XP-Kosten sind gestaffelt: Level 1 bis 10 günstig, 11 bis 20 moderat, ab 21
+  `Math.floor(basisKosten * 1.22^(level - 1))`.
+- **Zwinger-Rang:** Summe der Level aller eigenen Hunde. Alle 25 Ränge gibt es einen dauerhaften Meilenstein im
+  Wechsel: Start-Leckerlis (+500 bei Rang 25, danach +200), +5 % Hunde-HP, +5 % Hunde-Angriff und ein
+  Knochenpaket (1.500 🦴). Pakete werden beim nächsten Speichern automatisch gutgeschrieben, jedes genau
+  einmal (`rankRewardsPaid`). Der Knopf im Hauptmenü öffnet die Meilenstein-Liste.
+- **Technologie-Labor** (je bis Level 30): Hütten-Panzerung (Hütten-HP), Fressnapf-Turbo (Regeneration),
+  Leckerli-Silo (+3 % Max-Leckerlis pro Level), Wissenschafts-Halsband (+3 % XP pro Level, bis +90 %),
+  Schatz-Spürnase (+2 %-Punkte Schatz-Fundchance pro Level) und Turm-Kühlung (−1,5 % Aufsatz-Ladezeit pro Level).
+  Die bisherigen Hütten- und Napf-Upgrades laufen als die ersten beiden Techs weiter.
+- **XP-Opferschrein:** Überschüssige XP in Stufen zu 10.000, 100.000 oder 500.000 spenden. Level n braucht
+  insgesamt 10.000 × (1 + 2 + … + n) XP, höchstens Level 20. Jedes Level bringt +0,5 % Super-/Ultra-Chance in
+  Kapseln (zu 80/20 verteilt) und +2 % Chance auf Bonus-Hundemarken in Events.
+- **Kampf-Booster** in der Kampfvorbereitung von Stages und Events (nicht im Dojo, in der Saison oder in der
+  Arena). Bezahlt wird beim Start, „Nochmal spielen" startet ohne Booster:
+
+  | Booster | Kosten | Wirkung |
+  |---|---|---|
+  | 📡 100%-Schatz-Radar | 150 🦴 | Sieg bringt garantiert den Gold-Schatz (nur Kampagnen-Stages) |
+  | 🍲 Max-Napf-Start | 100 🦴 | Fressnapf beginnt auf Level 8 |
+  | 🤖 Auto-Rudel-CPU | 50 🦴 | KI baut den Napf aus, schickt Hunde und zündet den Aufsatz |
+  | 🎯 Scharfschützen-Hund | 100 🦴 | Alle 8 s ein Krit-Schuss vom Hüttendach auf den stärksten Gegner mit Rückstoß (Bosse bleiben stehen) |
+
+Alte Spielstände bleiben gültig: Fehlende Techs starten bei 0, Schrein und Rang-Auszahlung bei 0, Hütte und
+Napf behalten ihr Level. Der Supabase-Cloud-Save speichert den Stand weiter als JSON in `player_saves`.
 ## Endgame: Welten 4 bis 6 (v7.0, Schritt 1)
 
 Nach dem Thronsaal des Imperators geht die Kampagne mit 15 neuen Stages (`w4-1` bis `w6-5`) weiter.

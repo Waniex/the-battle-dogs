@@ -2826,8 +2826,972 @@ function drawSphinxgott(ctx: Ctx, pose: SpritePose): void {
   ctx.stroke();
 }
 
+// ---------------------------------------------------------------- Banner-Hunde (v8)
+
+/** Zackiger Blitz von (x1, y1) nach (x2, y2), leuchtend gelb mit weißem Kern. */
+function lightning(ctx: Ctx, x1: number, y1: number, x2: number, y2: number, seed: number): void {
+  const steps = 4;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = '#ffe066';
+  ctx.shadowBlur = 8;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const jitter = Math.sin(seed * 13.7 + i * 4.1) * 5;
+    ctx.lineTo(x1 + (x2 - x1) * t + jitter, y1 + (y2 - y1) * t);
+  }
+  ctx.lineTo(x2, y2);
+  ctx.strokeStyle = '#ffd43b';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.strokeStyle = '#fff9db';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Wolke aus drei Kreisen mit Outline. */
+function cloud(ctx: Ctx, x: number, y: number, size: number, fill: string): void {
+  ellipse(ctx, x - size * 0.7, y + size * 0.15, size * 0.6, size * 0.45, fill);
+  ellipse(ctx, x + size * 0.7, y + size * 0.15, size * 0.6, size * 0.45, fill);
+  ellipse(ctx, x, y - size * 0.1, size * 0.8, size * 0.6, fill);
+}
+
+/** Donner-Terrier: drahtiger Terrier mit Blitz-Abzeichen und eigener Gewitterwolke über dem Kopf. */
+function drawDonnerterrier(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 14) * 5 : 0;
+  const wag = tailWag(pose, 14, 4);
+  const fur = '#f1e3c4';
+  const dark = '#8d6e46';
+  const flop = earFlop(pose);
+
+  leg(ctx, -12, -16, -swing, 5, dark);
+  leg(ctx, 12, -16, swing, 5, dark);
+  curve(ctx, [-17, -24, -22, -34, -20 + wag, -42], 3.5, fur);
+  ellipse(ctx, 0, -24, 19, 10, fur);
+  // Blitz-Abzeichen auf der Flanke
+  polygon(
+    ctx,
+    [
+      [-4, -32],
+      [2, -32],
+      [-1, -25],
+      [4, -25],
+      [-5, -15],
+      [-2, -22],
+      [-6, -22],
+    ],
+    '#ffd43b',
+  );
+  leg(ctx, -15, -16, swing, 5, fur);
+  leg(ctx, 9, -16, -swing, 5, fur);
+  // Kopf mit Bart und Kippohr
+  ellipse(ctx, 18, -36, 11, 10, fur);
+  ellipse(ctx, 26, -31, 7, 5, '#ffffff');
+  dot(ctx, 32, -33, 2.2, OUTLINE);
+  ctx.save();
+  ctx.translate(12, -44);
+  ctx.rotate(-0.5 + flop);
+  polygon(
+    ctx,
+    [
+      [0, 0],
+      [6, -9],
+      [9, 1],
+    ],
+    dark,
+  );
+  ctx.restore();
+  eye(ctx, 21, -39, 2.6);
+  // Gewitterwolke, die über dem Terrier mitschwebt
+  const bob = Math.sin(pose.time * 2.4) * 2;
+  const cloudY = -62 + bob;
+  const cloudFill = pose.evolved ? '#495057' : '#ced4da';
+  cloud(ctx, 14, cloudY, pose.evolved ? 15 : 11, cloudFill);
+  const flash = (pose.time * 1.7) % 1;
+  if (flash < 0.25) lightning(ctx, 14, cloudY + 6, 22, -42, Math.floor(pose.time * 1.7));
+  if (pose.evolved) {
+    // Gewitter-Terrier: zweiter Blitz, leuchtende Augen und knisternde Funken am Fell
+    if (flash > 0.5 && flash < 0.7) lightning(ctx, 4, cloudY + 6, -8, -30, Math.floor(pose.time * 1.7) + 7);
+    glowing(ctx, '#ffe066', 10, () => dot(ctx, 21.6, -39, 1.6, '#ffe066'));
+    for (let i = 0; i < 4; i++) {
+      const angle = pose.time * 5 + (i * Math.PI) / 2;
+      dot(ctx, Math.cos(angle) * 22, -26 + Math.sin(angle) * 10, 1.6, '#fff3bf');
+    }
+  }
+}
+
+/** Fels-Dogge: wuchtige Dogge mit Felsplatten auf dem Rücken. Evolution: Granitpanzer mit Kristallen. */
+function drawFelsdogge(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 8) * 5 : 0;
+  const fur = '#8a8f98';
+  const dark = '#5c6168';
+  const rock = pose.evolved ? '#6c5f53' : '#a39e93';
+
+  leg(ctx, -18, -26, -swing, 9, dark);
+  leg(ctx, 18, -26, swing, 9, dark);
+  curve(ctx, [-30, -42, -40, -46, -42, -58], 4, fur);
+  ellipse(ctx, 0, -42, 31, 19, fur);
+  // Felsplatten auf dem Rücken
+  const plates: ReadonlyArray<Array<[number, number]>> = [
+    [
+      [-24, -54],
+      [-16, -66],
+      [-6, -58],
+    ],
+    [
+      [-8, -58],
+      [2, -72],
+      [12, -60],
+    ],
+    [
+      [10, -58],
+      [18, -68],
+      [24, -54],
+    ],
+  ];
+  for (const plate of plates) polygon(ctx, plate, rock);
+  // Risse im Fell
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-14, -40);
+  ctx.lineTo(-8, -34);
+  ctx.lineTo(-10, -28);
+  ctx.moveTo(6, -46);
+  ctx.lineTo(10, -40);
+  ctx.stroke();
+  leg(ctx, -24, -26, swing, 9, fur);
+  leg(ctx, 12, -26, -swing, 9, fur);
+  // Breiter Kopf mit Hängelefzen
+  ellipse(ctx, 30, -60, 16, 15, fur);
+  ellipse(ctx, 40, -52, 10, 8, '#b5b9c0');
+  dot(ctx, 48, -56, 2.6, OUTLINE);
+  polygon(
+    ctx,
+    [
+      [18, -70],
+      [14, -82],
+      [24, -74],
+    ],
+    dark,
+  );
+  dot(ctx, 31, -64, 2.6, '#ffd43b');
+  dot(ctx, 31.8, -64, 1.2, OUTLINE);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(26, -70);
+  ctx.lineTo(36, -67);
+  ctx.stroke();
+  if (pose.evolved) {
+    // Granit-Dogge: Brustpanzer aus Granit und leuchtende Kristalle
+    polygon(
+      ctx,
+      [
+        [18, -54],
+        [30, -48],
+        [32, -30],
+        [20, -24],
+        [12, -36],
+      ],
+      '#495057',
+    );
+    const shine = 0.6 + Math.sin(pose.time * 4) * 0.4;
+    glowing(ctx, '#66d9e8', 10 * shine, () => {
+      polygon(
+        ctx,
+        [
+          [2, -72],
+          [6, -84],
+          [10, -72],
+        ],
+        '#99e9f2',
+      );
+      polygon(
+        ctx,
+        [
+          [18, -68],
+          [21, -77],
+          [24, -66],
+        ],
+        '#99e9f2',
+      );
+      polygon(
+        ctx,
+        [
+          [21, -42],
+          [24, -48],
+          [27, -40],
+        ],
+        '#c5f6fa',
+      );
+    });
+  }
+}
+
+/** Sturm-Spitz: flauschiger Spitz mit Ringelschwanz, umweht von Windböen. Evolution: Orkanmähne. */
+function drawSturmspitz(ctx: Ctx, pose: SpritePose): void {
+  const hover = Math.sin(pose.time * 3) * 3 - 6;
+  const swing = pose.moving ? Math.sin(pose.time * 10) * 4 : 0;
+  const fur = '#f8f9fa';
+  const shade = '#a5d8ff';
+
+  // Windböen unter den Pfoten: Der Spitz schwebt
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const phase = (pose.time * 1.4 + i / 3) % 1;
+    ctx.strokeStyle = `rgba(116, 192, 252, ${0.8 * (1 - phase)})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(-6 + i * 8, -4, 8 + phase * 10, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+  }
+  ctx.save();
+  ctx.translate(0, hover);
+  leg(ctx, -12, -22, -swing, 6, shade);
+  leg(ctx, 12, -22, swing, 6, shade);
+  // Ringelschwanz
+  ctx.beginPath();
+  ctx.arc(-18, -46, 10, 0, Math.PI * 2);
+  ctx.fillStyle = fur;
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(-18, -46, 5, 0, Math.PI * 1.5);
+  ctx.strokeStyle = shade;
+  ctx.stroke();
+  ellipse(ctx, 0, -32, 20, 13, fur);
+  // Dicke Halskrause aus Fellzacken
+  const ruffPoints: Array<[number, number]> = [];
+  for (let i = 0; i <= 10; i++) {
+    const angle = Math.PI * 0.55 + (i / 10) * Math.PI * 1.3;
+    const r = i % 2 === 0 ? 17 : 12;
+    ruffPoints.push([14 + Math.cos(angle) * r, -44 + Math.sin(angle) * r]);
+  }
+  polygon(ctx, ruffPoints, pose.evolved ? '#d0ebff' : fur);
+  leg(ctx, -15, -22, swing, 6, fur);
+  leg(ctx, 9, -22, -swing, 6, fur);
+  // Fuchskopf mit spitzen Ohren
+  ellipse(ctx, 18, -50, 11, 10, fur);
+  polygon(
+    ctx,
+    [
+      [24, -50],
+      [36, -46],
+      [24, -43],
+    ],
+    fur,
+  );
+  dot(ctx, 36, -46, 2, OUTLINE);
+  for (const x of [11, 20]) {
+    polygon(
+      ctx,
+      [
+        [x - 4, -57],
+        [x, -68],
+        [x + 4, -57],
+      ],
+      fur,
+    );
+  }
+  eye(ctx, 21, -53, 2.6);
+  ctx.restore();
+  // Windspiralen, die um den Körper kreisen
+  const gusts = pose.evolved ? 5 : 3;
+  for (let i = 0; i < gusts; i++) {
+    const angle = pose.time * (pose.evolved ? 3 : 2) + (i / gusts) * Math.PI * 2;
+    const x = Math.cos(angle) * 30;
+    const y = -40 + hover + Math.sin(angle) * 18;
+    ctx.strokeStyle = pose.evolved ? '#22d3ee' : '#74c0fc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, 5, angle, angle + Math.PI * 1.3);
+    ctx.stroke();
+  }
+  if (pose.evolved) {
+    // Orkan-Spitz: Mini-Tornado hinter dem Kopf
+    glowing(ctx, '#22d3ee', 10, () => {
+      for (let i = 0; i < 4; i++) {
+        const width = 14 - i * 3;
+        const y = -60 + hover - i * 7;
+        const offset = Math.sin(pose.time * 8 + i) * 3;
+        ctx.strokeStyle = '#99e9f2';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(-2 + offset, y, width, 3, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    });
+  }
+}
+
+/** Säbelzahn-Boxer: gestreifter Boxer mit zwei langen Säbelzähnen. Evolution: Eispanzer und Frostzähne. */
+function drawSaebelzahn(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 12) * 5 : 0;
+  const wag = tailWag(pose, 12, 3);
+  const fur = pose.evolved ? '#c9a27e' : '#e8913a';
+  const dark = '#8a4b14';
+  const fang = pose.evolved ? '#d0ebff' : '#fff9db';
+
+  leg(ctx, -14, -20, -swing, 7, dark);
+  leg(ctx, 14, -20, swing, 7, dark);
+  curve(ctx, [-21, -32, -27, -36, -28 + wag, -42], 3, fur);
+  ellipse(ctx, 0, -32, 22, 14, fur);
+  // Tigerstreifen
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 2.5;
+  for (const x of [-12, -4, 4]) {
+    ctx.beginPath();
+    ctx.moveTo(x, -45);
+    ctx.quadraticCurveTo(x + 3, -38, x, -31);
+    ctx.stroke();
+  }
+  leg(ctx, -17, -20, swing, 7, fur);
+  leg(ctx, 11, -20, -swing, 7, fur);
+  // Kantiger Boxer-Kopf mit dunkler Maske
+  ellipse(ctx, 20, -48, 13, 12, fur);
+  ellipse(ctx, 30, -44, 8, 7, '#5c3a1e');
+  dot(ctx, 36, -46, 2.2, OUTLINE);
+  polygon(
+    ctx,
+    [
+      [12, -58],
+      [10, -66],
+      [18, -60],
+    ],
+    dark,
+  );
+  eye(ctx, 22, -52, 2.6);
+  // Säbelzähne
+  const bite = pose.moving ? 0 : Math.abs(Math.sin(pose.time * 3)) * 2;
+  for (const x of [27, 33]) {
+    polygon(
+      ctx,
+      [
+        [x - 2, -40],
+        [x + 0.5, -26 - bite],
+        [x + 2.5, -40],
+      ],
+      fang,
+    );
+  }
+  if (pose.evolved) {
+    // Eiszeit-Säbelzahn: Eiskruste auf dem Rücken und kalter Atem
+    glowing(ctx, '#a5d8ff', 8, () => {
+      for (const [x, height] of [
+        [-14, 8],
+        [-6, 11],
+        [2, 9],
+        [10, 7],
+      ] as const) {
+        polygon(
+          ctx,
+          [
+            [x - 4, -44],
+            [x, -44 - height],
+            [x + 4, -44],
+          ],
+          '#e7f5ff',
+        );
+      }
+    });
+    const breath = (pose.time * 1.5) % 1;
+    ctx.globalAlpha = 0.6 * (1 - breath);
+    ellipse(ctx, 40 + breath * 16, -42 - breath * 4, 3 + breath * 5, 2 + breath * 3, '#e7f5ff');
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** Mammut-Neufundländer: riesiger zotteliger Hund mit Stoßzähnen. Evolution: Gletscher-Stoßzähne und Schnee. */
+function drawMammut(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 6) * 5 : 0;
+  const fur = '#5b3a29';
+  const dark = '#3b2418';
+  const tusk = pose.evolved ? '#c5f6fa' : '#fff3bf';
+
+  leg(ctx, -22, -30, -swing, 12, dark);
+  leg(ctx, 22, -30, swing, 12, dark);
+  ellipse(ctx, 0, -52, 38, 26, fur);
+  // Zotteliges Fell als Fransen am Bauch
+  for (let x = -32; x <= 26; x += 8) {
+    polygon(
+      ctx,
+      [
+        [x - 4, -32],
+        [x, -22 + Math.sin(pose.time * 4 + x) * 1.5],
+        [x + 4, -32],
+      ],
+      fur,
+    );
+  }
+  leg(ctx, -28, -30, swing, 12, fur);
+  leg(ctx, 14, -30, -swing, 12, fur);
+  // Massiger Kopf mit Fellhaube
+  ellipse(ctx, 34, -70, 20, 18, fur);
+  ellipse(ctx, 30, -86, 13, 7, dark);
+  ellipse(ctx, 48, -62, 10, 8, '#7a5240');
+  dot(ctx, 56, -65, 3, OUTLINE);
+  eye(ctx, 38, -74, 3);
+  // Geschwungene Stoßzähne
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(44, -56);
+  ctx.quadraticCurveTo(66, -50, 62, -72);
+  ctx.lineWidth = 9;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = tusk;
+  ctx.stroke();
+  if (pose.evolved) {
+    // Gletscher-Mammut: Schneedecke auf dem Rücken und glitzernde Eiszapfen
+    ellipse(ctx, -4, -76, 28, 7, '#f8f9fa');
+    for (const x of [-20, -8, 4, 16]) {
+      polygon(
+        ctx,
+        [
+          [x - 3, -72],
+          [x, -62],
+          [x + 3, -72],
+        ],
+        '#d0ebff',
+      );
+    }
+    const twinkle = 0.5 + Math.sin(pose.time * 7) * 0.5;
+    glowing(ctx, '#99e9f2', 8 * twinkle, () => dot(ctx, 62, -72, 3, '#ffffff'));
+  }
+}
+
+/** Raptor-Terrier: drahtiger Jagd-Terrier mit Schuppen und Sichelkralle. Evolution: Federkamm. */
+function drawRaptor(ctx: Ctx, pose: SpritePose): void {
+  const stride = pose.moving ? Math.sin(pose.time * 18) * 7 : 0;
+  const fur = pose.evolved ? '#2f9e44' : '#66a80f';
+  const dark = '#2b8a3e';
+  const scale = '#94d82d';
+
+  // Langer Balancierschwanz
+  curve(ctx, [-12, -34, -32, -34, -44, -40 + Math.sin(pose.time * 6) * 3], 4, fur);
+  leg(ctx, -6, -22, -stride, 6, dark);
+  leg(ctx, 8, -22, stride, 6, dark);
+  // Sichelkrallen an den Hinterpfoten
+  for (const [x, s] of [
+    [-6, -stride],
+    [8, stride],
+  ] as const) {
+    curve(ctx, [x + s + 2, -3, x + s + 7, -6, x + s + 6, -11], 1.5, '#f8f9fa');
+  }
+  ellipse(ctx, 0, -34, 17, 11, fur);
+  // Schuppen-Reihen
+  for (let i = 0; i < 4; i++) dot(ctx, -10 + i * 6, -38 + (i % 2) * 3, 2.2, scale);
+  // Vorgestreckter Hals und Kopf
+  curve(ctx, [10, -40, 18, -50, 22, -52], 7, fur);
+  ellipse(ctx, 26, -54, 10, 8, fur);
+  polygon(
+    ctx,
+    [
+      [30, -58],
+      [44, -54],
+      [30, -49],
+    ],
+    fur,
+  );
+  // Zähne an der Schnauze
+  ctx.fillStyle = '#ffffff';
+  for (const x of [34, 38]) {
+    ctx.beginPath();
+    ctx.moveTo(x, -52);
+    ctx.lineTo(x + 1.2, -49);
+    ctx.lineTo(x + 2.4, -52);
+    ctx.closePath();
+    ctx.fill();
+  }
+  dot(ctx, 28, -57, 2.6, '#ffd43b');
+  dot(ctx, 28.8, -57, 1.2, OUTLINE);
+  // Kurze Vorderpfoten
+  curve(ctx, [14, -38, 20, -34, 22, -30], 2.5, dark);
+  if (pose.evolved) {
+    // Velociraptor-Terrier: roter Federkamm und Jagdstreifen
+    const ruffle = Math.sin(pose.time * 10) * 2;
+    for (let i = 0; i < 4; i++) {
+      polygon(
+        ctx,
+        [
+          [16 + i * 3, -60],
+          [12 + i * 4 + ruffle, -72 + i * 2],
+          [20 + i * 3, -60],
+        ],
+        i % 2 === 0 ? '#e03131' : '#ff8787',
+      );
+    }
+    ctx.strokeStyle = '#c92a2a';
+    ctx.lineWidth = 2;
+    for (const x of [-8, 0]) {
+      ctx.beginPath();
+      ctx.moveTo(x, -44);
+      ctx.lineTo(x + 3, -30);
+      ctx.stroke();
+    }
+  }
+}
+
+/** T-Rex-Bulldogge: Bulldogge im Dino-Kostüm mit Rückenstacheln und Mini-Ärmchen. Evolution: Lavarisse. */
+function drawTrex(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 6) * 6 : 0;
+  const suit = pose.evolved ? '#3d2b24' : '#37b24d';
+  const dark = pose.evolved ? '#1f1410' : '#2b8a3e';
+  const belly = '#ffe8cc';
+  const roar = Math.max(0, Math.sin(pose.time * 2.2)) ** 6;
+
+  leg(ctx, -16, -30, -swing, 13, dark);
+  leg(ctx, 18, -30, swing, 13, dark);
+  // Schwerer Schwanz
+  polygon(
+    ctx,
+    [
+      [-30, -56],
+      [-62, -40 + Math.sin(pose.time * 3) * 3],
+      [-28, -34],
+    ],
+    suit,
+  );
+  ellipse(ctx, 0, -52, 34, 26, suit);
+  ellipse(ctx, 10, -44, 18, 16, belly);
+  // Rückenstacheln
+  const spikes: ReadonlyArray<[number, number, number]> = [
+    [-24, -70, 10],
+    [-12, -78, 13],
+    [2, -80, 13],
+    [16, -76, 11],
+  ];
+  for (const [x, y, size] of spikes) {
+    polygon(
+      ctx,
+      [
+        [x - size * 0.5, y + 6],
+        [x, y - size * 0.6],
+        [x + size * 0.5, y + 6],
+      ],
+      pose.evolved ? '#ff6b35' : '#fab005',
+    );
+    if (pose.evolved) flame(ctx, x, y - size * 0.6, 7, pose.time + x);
+  }
+  leg(ctx, -22, -30, swing, 13, suit);
+  leg(ctx, 12, -30, -swing, 13, suit);
+  // Winzige Dino-Ärmchen
+  curve(ctx, [26, -50, 32, -46, 34, -40], 3, suit);
+  // Kopf der Bulldogge mit breitem Unterkiefer
+  ellipse(ctx, 36, -78, 20, 17, suit);
+  ellipse(ctx, 44, -66 + roar * 4, 16, 8, '#c08552');
+  ctx.fillStyle = '#ffffff';
+  for (let i = 0; i < 4; i++) {
+    const x = 34 + i * 6;
+    ctx.beginPath();
+    ctx.moveTo(x - 2, -71 + roar * 4);
+    ctx.lineTo(x, -76 + roar * 4);
+    ctx.lineTo(x + 2, -71 + roar * 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ellipse(ctx, 48, -80, 9, 7, '#c08552');
+  dot(ctx, 55, -82, 3, OUTLINE);
+  dot(ctx, 38, -86, 3.2, pose.evolved ? '#ff922b' : '#ffd43b');
+  dot(ctx, 38.8, -86, 1.4, OUTLINE);
+  if (pose.evolved) {
+    // Vulkan-Rex: glühende Lavarisse im Panzer
+    glowing(ctx, '#ff6b35', 10, () => {
+      ctx.strokeStyle = '#ff922b';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(-20, -60);
+      ctx.lineTo(-12, -52);
+      ctx.lineTo(-16, -42);
+      ctx.moveTo(-4, -66);
+      ctx.lineTo(0, -58);
+      ctx.moveTo(24, -88);
+      ctx.lineTo(30, -82);
+      ctx.stroke();
+    });
+  }
+}
+
+/** Cyber-Pinscher: Dobermann-Pinscher mit Neon-Visier und Schulter-Laserkanone. Evolution: Neon-Schaltkreise. */
+function drawCyberpinscher(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 12) * 5 : 0;
+  const fur = '#212529';
+  const tan = '#b5651d';
+  const neon = pose.evolved ? '#da77f2' : '#22d3ee';
+  const pulse = 0.6 + Math.sin(pose.time * 8) * 0.4;
+
+  leg(ctx, -12, -26, -swing, 5, fur);
+  leg(ctx, 14, -26, swing, 5, fur);
+  curve(ctx, [-20, -36, -26, -42, -26, -50], 2.5, fur);
+  ellipse(ctx, 0, -34, 21, 12, fur);
+  ellipse(ctx, 6, -28, 10, 5, tan);
+  leg(ctx, -15, -26, swing, 5, tan);
+  leg(ctx, 11, -26, -swing, 5, tan);
+  // Schlanker Kopf mit Stehohren
+  ellipse(ctx, 20, -54, 10, 10, fur);
+  polygon(
+    ctx,
+    [
+      [24, -56],
+      [38, -50],
+      [24, -46],
+    ],
+    fur,
+  );
+  ellipse(ctx, 28, -48, 6, 3, tan);
+  dot(ctx, 38, -50, 2, OUTLINE);
+  for (const x of [14, 22]) {
+    polygon(
+      ctx,
+      [
+        [x - 3, -62],
+        [x, -76],
+        [x + 3, -62],
+      ],
+      fur,
+    );
+  }
+  // Neon-Visier
+  glowing(ctx, neon, 10 * pulse, () => {
+    ctx.fillStyle = neon;
+    ctx.fillRect(16, -60, 14, 4);
+  });
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.strokeRect(16, -60, 14, 4);
+  // Schulter-Laserkanone
+  ctx.fillStyle = '#868e96';
+  ctx.fillRect(-6, -54, 22, 7);
+  ctx.strokeRect(-6, -54, 22, 7);
+  ctx.fillStyle = '#495057';
+  ctx.fillRect(-2, -48, 8, 6);
+  ctx.strokeRect(-2, -48, 8, 6);
+  glowing(ctx, neon, 12 * pulse, () => dot(ctx, 17, -50.5, 2.6, neon));
+  if (pose.evolved) {
+    // Neon-Pinscher: leuchtende Schaltkreise auf dem Körper und doppelter Lauf
+    glowing(ctx, neon, 6, () => {
+      ctx.strokeStyle = neon;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-16, -34);
+      ctx.lineTo(-8, -34);
+      ctx.lineTo(-4, -38);
+      ctx.lineTo(6, -38);
+      ctx.moveTo(-12, -28);
+      ctx.lineTo(0, -28);
+      ctx.stroke();
+      dot(ctx, 6, -38, 1.6, neon);
+    });
+    ctx.fillStyle = '#868e96';
+    ctx.fillRect(-6, -60, 20, 5);
+    ctx.strokeStyle = OUTLINE;
+    ctx.strokeRect(-6, -60, 20, 5);
+    glowing(ctx, neon, 10 * pulse, () => dot(ctx, 15, -57.5, 2, neon));
+  }
+}
+
+/**
+ * Kosmischer Anubis-Wächter: aufrecht stehender Schakal-Hund mit Goldkragen, Anch-Stab und
+ * Sternen im Fell. Evolution: Sonnenscheibe hinter dem Kopf.
+ */
+function drawAnubis(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 7) * 4 : 0;
+  const fur = '#1b1f3b';
+  const shade = '#2c3164';
+  const gold = '#fcc419';
+  const lapis = '#364fc7';
+  const hover = Math.sin(pose.time * 2) * 2;
+
+  if (pose.evolved) {
+    // Pharao-Anubis: rotierende Sonnenscheibe mit Strahlen
+    ctx.save();
+    ctx.translate(14, -100 + hover);
+    ctx.rotate(pose.time * 0.6);
+    glowing(ctx, '#ffd43b', 14, () => {
+      for (let i = 0; i < 12; i++) {
+        const angle = (i / 12) * Math.PI * 2;
+        polygon(
+          ctx,
+          [
+            [Math.cos(angle - 0.12) * 20, Math.sin(angle - 0.12) * 20],
+            [Math.cos(angle) * 32, Math.sin(angle) * 32],
+            [Math.cos(angle + 0.12) * 20, Math.sin(angle + 0.12) * 20],
+          ],
+          '#ffe066',
+        );
+      }
+      ellipse(ctx, 0, 0, 20, 20, '#fab005');
+    });
+    ctx.restore();
+  }
+  // Beine und Lendenschurz
+  leg(ctx, -8, -36, -swing, 8, fur);
+  leg(ctx, 10, -36, swing, 8, fur);
+  polygon(
+    ctx,
+    [
+      [-14, -48],
+      [16, -48],
+      [12, -26],
+      [-10, -26],
+    ],
+    '#f8f9fa',
+  );
+  ctx.fillStyle = gold;
+  ctx.fillRect(-2, -48, 6, 22);
+  // Oberkörper mit Sternen im Fell
+  ellipse(ctx, 2, -66, 16, 22, fur);
+  for (let i = 0; i < 5; i++) {
+    const twinkle = 0.5 + Math.sin(pose.time * 4 + i * 1.7) * 0.5;
+    dot(ctx, -6 + (i * 7) % 16, -78 + i * 5, 1 + twinkle, '#dbe4ff');
+  }
+  // Goldkragen mit Lapis-Streifen
+  ellipse(ctx, 6, -82, 16, 6, gold);
+  ctx.strokeStyle = lapis;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(6, -82, 11, 3.5, 0, 0, Math.PI);
+  ctx.stroke();
+  // Schakal-Kopf mit langen Ohren
+  ellipse(ctx, 12, -96, 11, 10, fur);
+  polygon(
+    ctx,
+    [
+      [18, -100],
+      [36, -92],
+      [18, -88],
+    ],
+    fur,
+  );
+  dot(ctx, 36, -92, 2, OUTLINE);
+  for (const x of [6, 14]) {
+    polygon(
+      ctx,
+      [
+        [x - 4, -102],
+        [x, -124],
+        [x + 4, -102],
+      ],
+      shade,
+    );
+  }
+  glowing(ctx, '#748ffc', 10, () => dot(ctx, 17, -99, 2.6, '#bac8ff'));
+  ctx.fillStyle = gold;
+  ctx.fillRect(17, -97, 8, 1.6);
+  // Anch-Stab, aus dem der Strahl kommt
+  ctx.save();
+  ctx.translate(30, hover);
+  curve(ctx, [0, -10, 1, -50, 2, -84], 2.5, gold);
+  ctx.beginPath();
+  ctx.ellipse(2, -92, 5, 7, 0, 0, Math.PI * 2);
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = gold;
+  ctx.stroke();
+  ctx.fillStyle = gold;
+  ctx.fillRect(-6, -86, 16, 3);
+  glowing(ctx, '#748ffc', 12, () => dot(ctx, 2, -92, 2.4, '#dbe4ff'));
+  ctx.restore();
+  // Arm, der den Stab hält
+  curve(ctx, [10, -72, 22, -66, 30, -60], 4, fur);
+}
+
+/**
+ * Mecha-Fenrir der Weltenfresser: stählerner Riesenwolf mit Panzerplatten, leuchtenden Nähten
+ * und gesprengter Kette. Evolution: Runen-Glühen und Energie-Reißzähne.
+ */
+function drawFenrir(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 16) * 7 : 0;
+  const steel = '#495057';
+  const plate = '#868e96';
+  const dark = '#212529';
+  const glow = pose.evolved ? '#ff6b35' : '#22d3ee';
+  const pulse = 0.6 + Math.sin(pose.time * 9) * 0.4;
+  const bite = pose.moving ? 0 : Math.abs(Math.sin(pose.time * 4)) * 4;
+
+  // Tempo-Streifen beim Sprint
+  if (pose.moving) {
+    ctx.strokeStyle = `rgba(34, 211, 238, 0.6)`;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const y = -40 - i * 14;
+      const offset = (pose.time * 300 + i * 19) % 24;
+      ctx.beginPath();
+      ctx.moveTo(-46 - offset, y);
+      ctx.lineTo(-70 - offset, y);
+      ctx.stroke();
+    }
+  }
+  leg(ctx, -22, -30, -swing, 10, dark);
+  leg(ctx, 22, -30, swing, 10, dark);
+  // Gezackter Stahlschwanz
+  polygon(
+    ctx,
+    [
+      [-30, -58],
+      [-54, -66 + Math.sin(pose.time * 8) * 3],
+      [-44, -58],
+      [-58, -54],
+      [-30, -48],
+    ],
+    steel,
+  );
+  ellipse(ctx, 0, -50, 34, 20, steel);
+  // Panzerplatten mit leuchtenden Nähten
+  for (const [x, y] of [
+    [-18, -58],
+    [-2, -62],
+    [14, -58],
+  ] as const) {
+    polygon(
+      ctx,
+      [
+        [x - 8, y + 6],
+        [x - 4, y - 6],
+        [x + 6, y - 6],
+        [x + 8, y + 6],
+      ],
+      plate,
+    );
+  }
+  glowing(ctx, glow, 8 * pulse, () => {
+    ctx.strokeStyle = glow;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-26, -44);
+    ctx.lineTo(22, -44);
+    ctx.stroke();
+  });
+  leg(ctx, -28, -30, swing, 10, steel);
+  leg(ctx, 14, -30, -swing, 10, steel);
+  // Gesprengte Kette am Hals
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.ellipse(-4 - i * 7, -30 + i * 4 + Math.sin(pose.time * 6 + i) * 1.5, 4, 2.5, 0.4, 0, Math.PI * 2);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#adb5bd';
+    ctx.stroke();
+  }
+  // Wolfskopf mit aufklappendem Kiefer
+  ellipse(ctx, 32, -70, 17, 15, steel);
+  polygon(
+    ctx,
+    [
+      [40, -76],
+      [62, -70],
+      [42, -64],
+    ],
+    plate,
+  );
+  polygon(
+    ctx,
+    [
+      [40, -62 + bite],
+      [58, -60 + bite],
+      [40, -56 + bite],
+    ],
+    plate,
+  );
+  ctx.fillStyle = pose.evolved ? '#ffd8a8' : '#e3fafc';
+  for (const x of [44, 50, 55]) {
+    ctx.beginPath();
+    ctx.moveTo(x - 1.5, -66);
+    ctx.lineTo(x, -61 + bite * 0.5);
+    ctx.lineTo(x + 1.5, -66);
+    ctx.closePath();
+    ctx.fill();
+  }
+  for (const x of [24, 34]) {
+    polygon(
+      ctx,
+      [
+        [x - 5, -82],
+        [x, -98],
+        [x + 5, -82],
+      ],
+      steel,
+    );
+  }
+  glowing(ctx, glow, 12 * pulse, () => {
+    polygon(
+      ctx,
+      [
+        [34, -76],
+        [44, -74],
+        [35, -71],
+      ],
+      glow,
+    );
+  });
+  if (pose.evolved) {
+    // Ragnarök-Fenrir: Runen auf den Platten und Energie um die Reißzähne
+    glowing(ctx, '#ff922b', 10, () => {
+      ctx.strokeStyle = '#ffa94d';
+      ctx.lineWidth = 1.8;
+      for (const [x, y] of [
+        [-18, -60],
+        [-2, -64],
+        [14, -60],
+      ] as const) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 4);
+        ctx.lineTo(x, y + 4);
+        ctx.moveTo(x, y - 2);
+        ctx.lineTo(x + 3, y - 5);
+        ctx.moveTo(x, y + 1);
+        ctx.lineTo(x - 3, y - 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 0.5 + pulse * 0.3;
+      ellipse(ctx, 52, -63 + bite * 0.5, 9, 4, '#ff922b');
+      ctx.globalAlpha = 1;
+    });
+  }
+}
+
 function drawBody(ctx: Ctx, kind: UnitKind, pose: SpritePose): void {
   switch (kind) {
+    case 'donnerterrier':
+      drawDonnerterrier(ctx, pose);
+      break;
+    case 'felsdogge':
+      drawFelsdogge(ctx, pose);
+      break;
+    case 'sturmspitz':
+      drawSturmspitz(ctx, pose);
+      break;
+    case 'saebelzahn':
+      drawSaebelzahn(ctx, pose);
+      break;
+    case 'mammut':
+      drawMammut(ctx, pose);
+      break;
+    case 'raptor':
+      drawRaptor(ctx, pose);
+      break;
+    case 'trex':
+      drawTrex(ctx, pose);
+      break;
+    case 'cyberpinscher':
+      drawCyberpinscher(ctx, pose);
+      break;
+    case 'anubis':
+      drawAnubis(ctx, pose);
+      break;
+    case 'fenrir':
+      drawFenrir(ctx, pose);
+      break;
     case 'shiba':
       drawShiba(ctx, pose);
       break;
@@ -3006,6 +3970,16 @@ export const SPRITE_HEIGHT: Record<UnitKind, number> = {
   husky: 82,
   cerberus: 92,
   goldwachhund: 76,
+  donnerterrier: 72,
+  felsdogge: 84,
+  sturmspitz: 78,
+  saebelzahn: 66,
+  mammut: 96,
+  raptor: 66,
+  trex: 100,
+  cyberpinscher: 76,
+  anubis: 124,
+  fenrir: 98,
   wollmaus: 32,
   strassenkater: 56,
   saugroboter: 44,

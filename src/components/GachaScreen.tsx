@@ -1,8 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { describeAbility } from '../game/combat';
 import { DOGS } from '../game/config';
-import { GACHA, RARITY_INFO, capsulePool, type CapsuleRarity, type PullResult } from '../game/gacha';
-import { MAX_PLUS_LEVEL, duplicateXp, type Progress } from '../game/progress';
+import {
+  BANNERS,
+  BANNER_ORDER,
+  CAPSULE_RARITIES,
+  GACHA,
+  RARITY_INFO,
+  bannerFeaturedShare,
+  bannerOfDay,
+  capsulePool,
+  gachaRates,
+  msUntilBannerChange,
+  type BannerId,
+  type CapsuleRarity,
+  type PullResult,
+} from '../game/gacha';
+import { canRedeemLevel, duplicateXp, shrineLevel, type Progress } from '../game/progress';
 import type { SoundManager } from '../game/SoundManager';
 import type { DogId } from '../game/types';
 import { BigButton } from './GameScreen';
@@ -12,14 +26,22 @@ interface GachaScreenProps {
   progress: Progress;
   sound: SoundManager;
   /** Zieht Kapseln und liefert die Ergebnisse, oder null, wenn die Knochen nicht reichen. */
-  onPull: (kind: 'single' | 'multi') => PullResult[] | null;
+  onPull: (kind: 'single' | 'multi', banner: BannerId) => PullResult[] | null;
   onRedeem: (id: DogId, choice: 'level' | 'xp') => void;
   onBack: () => void;
 }
 
 const SHAKE_MS = 1400;
-const RARITY_RANK: Record<CapsuleRarity, number> = { rare: 0, super: 1, ultra: 2 };
-const CAPSULE_ORDER: CapsuleRarity[] = ['rare', 'super', 'ultra'];
+const RARITY_RANK: Record<CapsuleRarity, number> = { rare: 0, super: 1, ultra: 2, legend: 3 };
+
+function percent(value: number): string {
+  return `${(value * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 })} %`;
+}
+
+function formatCountdown(ms: number): string {
+  const minutes = Math.max(0, Math.ceil(ms / 60_000));
+  return minutes >= 60 ? `${Math.floor(minutes / 60)} Std. ${minutes % 60} Min.` : `${minutes} Min.`;
+}
 
 /** Prozedural gezeichnete Kapsel in der Farbe ihrer Seltenheit; wackelt, solange `shaking` gilt. */
 function Capsule({ rarity, shaking, delay }: { rarity: CapsuleRarity; shaking: boolean; delay: number }) {
@@ -61,7 +83,7 @@ function Capsule({ rarity, shaking, delay }: { rarity: CapsuleRarity; shaking: b
       ctx.fillStyle = '#f8f9fa';
       ctx.fill();
       ctx.stroke();
-      // Obere Hälfte in Seltenheitsfarbe, Ultra Selten als Regenbogen
+      // Obere Hälfte in Seltenheitsfarbe, Ultra Selten als Regenbogen, Legend Selten als hellblauer Kristall
       let fill: string | CanvasGradient = RARITY_INFO[rarity].color;
       if (rarity === 'ultra') {
         const rainbow = ctx.createLinearGradient(-24, 0, 24, 0);
@@ -69,6 +91,23 @@ function Capsule({ rarity, shaking, delay }: { rarity: CapsuleRarity; shaking: b
           rainbow.addColorStop(index / 4, color),
         );
         fill = rainbow;
+      } else if (rarity === 'legend') {
+        const crystal = ctx.createLinearGradient(-24, -52, 24, -28);
+        crystal.addColorStop(0, '#e3fafc');
+        crystal.addColorStop(0.45, '#66d9e8');
+        crystal.addColorStop(0.7, '#a5d8ff');
+        crystal.addColorStop(1, '#3bc9db');
+        fill = crystal;
+      }
+      if (rarity === 'legend') {
+        // Kristall-Schein hinter der Kapsel
+        const glow = ctx.createRadialGradient(0, -28, 6, 0, -28, 38);
+        glow.addColorStop(0, `rgba(153, 233, 242, ${0.55 + Math.sin(time * 6) * 0.2})`);
+        glow.addColorStop(1, 'rgba(153, 233, 242, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, -28, 38, 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.beginPath();
       ctx.arc(0, -28, 24, Math.PI, 0);
@@ -76,6 +115,20 @@ function Capsule({ rarity, shaking, delay }: { rarity: CapsuleRarity; shaking: b
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.stroke();
+      if (rarity === 'legend') {
+        // Kristall-Facetten
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo(-20, -30);
+        ctx.lineTo(-8, -48);
+        ctx.lineTo(4, -30);
+        ctx.lineTo(14, -46);
+        ctx.lineTo(21, -30);
+        ctx.stroke();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#2b2118';
+      }
       // Glanzlicht und Pfote
       ctx.beginPath();
       ctx.arc(-9, -40, 5, 0, Math.PI * 2);
@@ -93,8 +146,25 @@ function Capsule({ rarity, shaking, delay }: { rarity: CapsuleRarity; shaking: b
         ctx.arc(x, y, radius, 0, Math.PI * 2);
         ctx.fill();
       }
+      if (rarity === 'legend') {
+        // Funkelnde Sterne um die Kapsel
+        for (let i = 0; i < 3; i++) {
+          const angle = time * 1.6 + (i * Math.PI * 2) / 3;
+          const size = 2.5 + Math.sin(time * 9 + i) * 1.2;
+          const x = Math.cos(angle) * 27;
+          const y = -30 + Math.sin(angle) * 22;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.moveTo(x, y - size * 1.8);
+          ctx.lineTo(x + size * 0.5, y);
+          ctx.lineTo(x, y + size * 1.8);
+          ctx.lineTo(x - size * 0.5, y);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
       ctx.restore();
-      if (shaking) frameId = requestAnimationFrame(draw);
+      if (shaking || rarity === 'legend') frameId = requestAnimationFrame(draw);
     };
     frameId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frameId);
@@ -104,9 +174,16 @@ function Capsule({ rarity, shaking, delay }: { rarity: CapsuleRarity; shaking: b
 }
 
 export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: GachaScreenProps) {
+  const [now] = useState(() => new Date());
+  const todayBanner = bannerOfDay(now);
+  const [banner, setBanner] = useState<BannerId>(todayBanner);
   const [results, setResults] = useState<PullResult[]>([]);
   const [phase, setPhase] = useState<'idle' | 'shaking' | 'revealed'>('idle');
   const timerRef = useRef<number | null>(null);
+  const altarLevel = shrineLevel(progress);
+  const rates = gachaRates(altarLevel, banner);
+  const activeBanner = BANNERS[banner];
+  const share = bannerFeaturedShare(banner, now);
 
   useEffect(
     () => () => {
@@ -118,7 +195,7 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
   const pull = (kind: 'single' | 'multi') => {
     if (phase === 'shaking') return;
     sound.unlock();
-    const pulled = onPull(kind);
+    const pulled = onPull(kind, banner);
     if (!pulled) return;
     setResults(pulled);
     setPhase('shaking');
@@ -145,7 +222,68 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
         </div>
       </header>
 
-      <section className="rounded-2xl border-4 border-stone-900 bg-white p-4 shadow-[0_5px_0_0_#1c1917]">
+      {/* Banner-Auswahl: eines ist jeden Tag im Fokus, alle drei sind jederzeit wählbar. */}
+      <section aria-label="Kapsel-Banner" className="grid grid-cols-3 gap-1.5 sm:gap-2">
+        {BANNER_ORDER.map((id) => {
+          const def = BANNERS[id];
+          const selected = id === banner;
+          const today = id === todayBanner;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={selected}
+              disabled={busy}
+              onClick={() => setBanner(id)}
+              className={`flex min-w-0 flex-col gap-1 overflow-hidden rounded-xl border-4 border-stone-900 p-1.5 text-left text-white transition sm:rounded-2xl sm:p-2 ${
+                selected ? 'shadow-[0_5px_0_0_#1c1917] ring-4 ring-yellow-300' : 'opacity-75 hover:opacity-100'
+              }`}
+              style={{ background: `linear-gradient(160deg, ${def.colors[0]}, ${def.colors[1]})` }}
+            >
+              <span
+                className={`w-fit rounded px-1.5 text-[10px] font-black ${
+                  today ? 'bg-yellow-300 text-stone-900' : 'bg-stone-900/40 text-white'
+                }`}
+              >
+                {today ? 'HEUTE' : 'Wählbar'}
+                <span className="max-sm:hidden">{today ? ' IM FOKUS' : ' jederzeit'}</span>
+              </span>
+              <span className="text-xs font-black leading-tight sm:text-lg" style={{ textShadow: '0 1px 0 #1c1917' }}>
+                {def.icon} {def.name}
+              </span>
+              <span className="text-[11px] font-bold max-sm:hidden" style={{ textShadow: '0 1px 0 #1c1917' }}>
+                {def.focus}
+              </span>
+              <span className="flex flex-wrap gap-0.5">
+                {def.featured.map((dog) => (
+                  <span
+                    key={dog}
+                    title={DOGS[dog].name}
+                    className="rounded-md border-2 bg-white/85 px-0.5"
+                    style={{ borderColor: RARITY_INFO[DOGS[dog].rarity as CapsuleRarity].color }}
+                  >
+                    <UnitIcon kind={dog} className={`h-5 w-auto sm:h-8 ${progress.owned.includes(dog) ? '' : 'brightness-0'}`} />
+                  </span>
+                ))}
+              </span>
+            </button>
+          );
+        })}
+      </section>
+
+      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917] sm:p-4">
+        <div className="mb-3 text-center">
+          <h2 className="text-xl font-black">
+            {activeBanner.icon} {activeBanner.name}
+          </h2>
+          <p className="text-xs font-black text-stone-800 sm:hidden">{activeBanner.focus}</p>
+          <p className="text-xs font-bold text-stone-600">
+            {Math.round(share * 100)} % jeder Seltenheit fallen auf die Fokus-Hunde
+            {banner === todayBanner
+              ? ` (Tages-Bonus) · Wechsel in ${formatCountdown(msUntilBannerChange(now))}`
+              : ' · im Fokus-Banner des Tages sogar 75 %'}
+          </p>
+        </div>
         <div className="flex flex-wrap items-stretch justify-center gap-3">
           <button
             type="button"
@@ -167,16 +305,26 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
           </button>
         </div>
         <div className="mt-3 flex flex-wrap justify-center gap-2 text-xs font-black">
-          {CAPSULE_ORDER.map((rarity) => (
+          {CAPSULE_RARITIES.filter((rarity) => rates[rarity] > 0).map((rarity) => (
             <span
               key={rarity}
               className="rounded border-2 border-stone-900 px-2 py-0.5"
               style={{ backgroundColor: RARITY_INFO[rarity].color }}
             >
-              {RARITY_INFO[rarity].label} {Math.round(GACHA.rates[rarity] * 100)} %
+              {RARITY_INFO[rarity].label} {percent(rates[rarity])}
             </span>
           ))}
         </div>
+        {altarLevel > 0 && (
+          <p className="mt-1 text-center text-xs font-bold text-violet-700">
+            🕯️ Opferschrein Level {altarLevel}: bessere Chancen auf Super und Ultra Selten
+          </p>
+        )}
+        {rates.legend > 0 && (
+          <p className="mt-1 text-center text-xs font-black text-cyan-700">
+            💎 Nur hier: Legend-Seltene in der hellblau-kristallenen Kapsel
+          </p>
+        )}
 
         {/* Ziehung: erst wackelnde Kapseln, dann die Hunde */}
         {phase !== 'idle' && (
@@ -184,7 +332,9 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
             {results.map((result, index) => (
               <div
                 key={index}
-                className="flex w-24 flex-col items-center rounded-xl border-4 p-1 text-center"
+                className={`flex w-24 flex-col items-center rounded-xl border-4 p-1 text-center ${
+                  phase === 'revealed' && result.rarity === 'legend' ? 'animate-pulse bg-cyan-50' : ''
+                }`}
                 style={{ borderColor: RARITY_INFO[result.rarity].color }}
               >
                 {phase === 'shaking' ? (
@@ -195,6 +345,7 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
                     <div className="text-[11px] font-black leading-tight">{DOGS[result.id].name}</div>
                     <div className="text-[10px] font-bold text-stone-600">
                       {RARITY_INFO[result.rarity].label}
+                      {result.featured && ' · Fokus'}
                     </div>
                     <div
                       className={`mt-0.5 rounded px-1.5 text-[10px] font-black ${
@@ -221,7 +372,7 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
           <ul className="flex flex-col gap-2">
             {spareDogs.map((id) => {
               const plus = progress.plusLevels[id];
-              const maxed = plus >= MAX_PLUS_LEVEL;
+              const maxed = !canRedeemLevel(progress, id);
               return (
                 <li key={id} className="flex flex-wrap items-center gap-3">
                   <UnitIcon kind={id} className="h-12 w-auto shrink-0" />
@@ -258,14 +409,25 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
       {/* Sammlung */}
       <section className="rounded-2xl border-4 border-stone-900 bg-white p-4 shadow-[0_5px_0_0_#1c1917]">
         <h2 className="mb-2 text-lg font-black">Kapsel-Hunde</h2>
+        <p className="mb-2 text-xs font-semibold text-stone-600">
+          Die allgemeinen Hunde gibt es in jedem Banner, die Fokus-Hunde nur in ihrem eigenen.
+        </p>
         <ul className="grid gap-2 sm:grid-cols-2">
-          {CAPSULE_ORDER.flatMap((rarity) =>
-            capsulePool(rarity).map((id) => {
+          {[
+            ...CAPSULE_RARITIES.flatMap((rarity) => capsulePool(rarity).map((id) => ({ id, rarity, source: 'Alle Banner' }))),
+            ...BANNER_ORDER.flatMap((bannerId) =>
+              BANNERS[bannerId].featured.map((id) => ({
+                id,
+                rarity: DOGS[id].rarity as CapsuleRarity,
+                source: `${BANNERS[bannerId].icon} ${BANNERS[bannerId].name}`,
+              })),
+            ),
+          ].map(({ id, rarity, source }) => {
               const owned = progress.owned.includes(id);
               return (
                 <li
                   key={id}
-                  className="flex items-center gap-3 rounded-xl border-4 p-2"
+                  className={`flex items-center gap-3 rounded-xl border-4 p-2 ${rarity === 'legend' ? 'bg-cyan-50' : ''}`}
                   style={{ borderColor: RARITY_INFO[rarity].color }}
                 >
                   <UnitIcon
@@ -277,6 +439,7 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
                       {owned ? DOGS[id].name : '???'}{' '}
                       <span className="text-[10px] font-bold text-stone-600">{RARITY_INFO[rarity].label}</span>
                     </div>
+                    <div className="text-[10px] font-bold text-stone-500">{source}</div>
                     {owned ? (
                       DOGS[id].abilities.map((ability) => (
                         <div key={ability.type} className="text-xs font-bold text-orange-700">
@@ -289,8 +452,7 @@ export function GachaScreen({ progress, sound, onPull, onRedeem, onBack }: Gacha
                   </div>
                 </li>
               );
-            }),
-          )}
+            })}
         </ul>
       </section>
 

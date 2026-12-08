@@ -3,6 +3,8 @@ import { ELITE, WORLD } from './config';
 import { DEATH_FADE_DURATION, GameEngine } from './GameEngine';
 import { SPRITE_HEIGHT, drawSprite } from './sprites';
 import { STAGES, type StageTheme } from '../data/stages';
+import { SNIPER } from './boosters';
+import { DEFAULT_HOUSE_SKIN, type HouseSkinId } from './houseSkins';
 import type { AttachmentId, Base, Effect, GameEvent, MortarShell, Shockwave, Unit } from './types';
 
 const OUTLINE = '#2b2118';
@@ -91,6 +93,46 @@ export class Renderer {
     this.scale = scale;
   }
 
+  /**
+   * Vorschau eines Hütten-Skins für das Menü: zeichnet nur die Hütte, mittig auf einem Boden-Streifen.
+   * width und height sind die CSS-Maße des Canvas; time treibt Neonlicht, Fahne und Antrieb an.
+   */
+  renderHousePreview(skin: HouseSkinId, width: number, height: number, time: number): void {
+    const ctx = this.ctx;
+    this.time = time;
+    ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#8ce99a';
+    ctx.fillRect(0, height - 12, width, 12);
+    const zoom = (height - 16) / 180;
+    ctx.save();
+    ctx.translate(width / 2, height - 12);
+    ctx.scale(zoom, zoom);
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = OUTLINE;
+    this.drawHouseBody(skin, OWN_HOUSE);
+    ctx.restore();
+  }
+
+  /** Korpus der Hütte im gewählten Design; das Standard-Design übernimmt die Farben (eigene Hütte oder Rivale). */
+  private drawHouseBody(skin: HouseSkinId, colors: HouseColors): void {
+    switch (skin) {
+      case 'neon':
+        this.drawNeonBunker();
+        break;
+      case 'palace':
+        this.drawPalace();
+        break;
+      case 'spaceship':
+        this.drawSpaceship();
+        break;
+      case 'classic':
+        this.drawClassicHouse(colors);
+        break;
+    }
+  }
+
   /** Reagiert auf Engine-Ereignisse, die rein optische Folgen haben (Bildschirmwackeln). */
   onEvent(event: GameEvent): void {
     switch (event.type) {
@@ -139,7 +181,10 @@ export class Renderer {
       engine.dogBase,
       engine.setup.attachment.id,
       Math.min(1, engine.towerCharge / engine.towerChargeSeconds),
+      OWN_HOUSE,
+      engine.setup.houseSkin ?? DEFAULT_HOUSE_SKIN,
     );
+    if (engine.hasBooster('sniper')) this.drawSniper(engine.dogBase, SNIPER.interval - engine.sniperTimer);
     if (engine.enemyBase.invincible) this.drawScratchTree(engine.enemyBase);
     // Arena: Gegenüber steht die Hütte eines anderen Rudels, gespiegelt und in Rivalen-Farben.
     else if (engine.mode === 'ARENA') this.drawDogHouse(engine.enemyBase, null, 0, RIVAL_HOUSE);
@@ -1570,7 +1615,13 @@ export class Renderer {
     ctx.stroke();
   }
 
-  private drawDogHouse(base: Base, attachment: AttachmentId | null, towerCharge: number, colors: HouseColors = OWN_HOUSE): void {
+  private drawDogHouse(
+    base: Base,
+    attachment: AttachmentId | null,
+    towerCharge: number,
+    colors: HouseColors = OWN_HOUSE,
+    skin: HouseSkinId = DEFAULT_HOUSE_SKIN,
+  ): void {
     const ctx = this.ctx;
     ctx.save();
     ctx.translate(base.x + this.shakeOffset(base), WORLD.groundY + 6);
@@ -1579,6 +1630,16 @@ export class Renderer {
     ctx.lineWidth = 3;
     ctx.strokeStyle = OUTLINE;
 
+    this.drawHouseBody(skin, colors);
+
+    if (attachment) this.drawAttachment(attachment, towerCharge);
+    this.drawBaseDamage(base, -120, 1);
+    ctx.restore();
+  }
+
+  /** Standard-Hundehütte: Holzwände, Satteldach, Knochen-Schild und Fahne. */
+  private drawClassicHouse(colors: HouseColors): void {
+    const ctx = this.ctx;
     // Wände
     ctx.fillStyle = colors.walls;
     ctx.fillRect(-46, -84, 92, 84);
@@ -1646,9 +1707,355 @@ export class Renderer {
     ctx.fillStyle = colors.flag;
     ctx.fill();
     ctx.stroke();
+  }
 
-    if (attachment) this.drawAttachment(attachment, towerCharge);
-    this.drawBaseDamage(base, -120, 1);
+  /** Cyber-Neon-Bunker: kantiger Betonbunker mit pulsierenden Neonleisten und Funkantenne. */
+  private drawNeonBunker(): void {
+    const ctx = this.ctx;
+    const pulse = 0.55 + Math.sin(this.time * 4) * 0.45;
+    // Betonkörper mit abgeschrägtem Dach
+    ctx.beginPath();
+    ctx.moveTo(-52, 0);
+    ctx.lineTo(-52, -84);
+    ctx.lineTo(-30, -126);
+    ctx.lineTo(30, -126);
+    ctx.lineTo(52, -84);
+    ctx.lineTo(52, 0);
+    ctx.closePath();
+    ctx.fillStyle = '#343a40';
+    ctx.fill();
+    ctx.stroke();
+    // Panzerplatten-Fugen
+    ctx.strokeStyle = '#212529';
+    ctx.lineWidth = 2;
+    for (const y of [-28, -56, -84]) {
+      ctx.beginPath();
+      ctx.moveTo(-50, y);
+      ctx.lineTo(50, y);
+      ctx.stroke();
+    }
+    // Neonleisten in Cyan und Pink
+    const neon = (color: string, draw: () => void) => {
+      ctx.save();
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 14 * pulse;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      draw();
+      ctx.stroke();
+      ctx.restore();
+    };
+    neon('#22d3ee', () => {
+      ctx.moveTo(-48, -86);
+      ctx.lineTo(-28, -122);
+      ctx.lineTo(28, -122);
+      ctx.lineTo(48, -86);
+    });
+    neon('#f783ac', () => {
+      ctx.moveTo(-46, -44);
+      ctx.lineTo(-24, -44);
+      ctx.moveTo(24, -44);
+      ctx.lineTo(46, -44);
+    });
+    // Schiebetor mit Neonrahmen
+    ctx.fillStyle = '#0b0d10';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.rect(-20, -46, 40, 46);
+    ctx.fill();
+    ctx.stroke();
+    neon('#22d3ee', () => ctx.rect(-17, -43, 34, 43));
+    // Pfoten-Hologramm über dem Tor
+    ctx.save();
+    ctx.globalAlpha = 0.5 + pulse * 0.4;
+    ctx.fillStyle = '#99e9f2';
+    for (const [x, y, r] of [
+      [0, -64, 6],
+      [-8, -72, 3],
+      [0, -76, 3],
+      [8, -72, 3],
+    ] as const) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    // Funkantenne mit blinkendem Licht
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-12, -126);
+    ctx.lineTo(-12, -166);
+    ctx.stroke();
+    const blink = Math.sin(this.time * 6) > 0;
+    ctx.save();
+    ctx.shadowColor = '#ff6b6b';
+    ctx.shadowBlur = blink ? 14 : 0;
+    ctx.fillStyle = blink ? '#ff6b6b' : '#7a1f1f';
+    ctx.beginPath();
+    ctx.arc(-12, -168, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 3;
+  }
+
+  /** Goldener Kaiser-Palast: goldene Säulenhalle mit rotem Pagodendach und Juwelenspitze. */
+  private drawPalace(): void {
+    const ctx = this.ctx;
+    // Marmorsockel
+    ctx.fillStyle = '#f1f3f5';
+    ctx.fillRect(-56, -12, 112, 12);
+    ctx.strokeRect(-56, -12, 112, 12);
+    // Goldene Wände
+    ctx.fillStyle = '#fcc419';
+    ctx.fillRect(-48, -84, 96, 72);
+    ctx.strokeRect(-48, -84, 96, 72);
+    // Säulen
+    for (const x of [-42, -26, 26, 42]) {
+      ctx.fillStyle = '#fff3bf';
+      ctx.fillRect(x - 4, -82, 8, 70);
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x - 4, -82, 8, 70);
+    }
+    ctx.lineWidth = 3;
+    // Geschwungenes Pagodendach in zwei Stufen
+    const roof = (y: number, half: number, height: number) => {
+      ctx.beginPath();
+      ctx.moveTo(-half - 8, y + 4);
+      ctx.quadraticCurveTo(-half * 0.6, y, -half * 0.45, y - height);
+      ctx.lineTo(half * 0.45, y - height);
+      ctx.quadraticCurveTo(half * 0.6, y, half + 8, y + 4);
+      ctx.closePath();
+      ctx.fillStyle = '#c92a2a';
+      ctx.fill();
+      ctx.strokeStyle = OUTLINE;
+      ctx.stroke();
+      ctx.strokeStyle = '#fcc419';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-half - 6, y + 2);
+      ctx.quadraticCurveTo(0, y - 6, half + 6, y + 2);
+      ctx.stroke();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = OUTLINE;
+    };
+    roof(-82, 58, 26);
+    ctx.fillStyle = '#fcc419';
+    ctx.fillRect(-18, -116, 36, 10);
+    ctx.strokeRect(-18, -116, 36, 10);
+    roof(-114, 34, 18);
+    // Juwelenspitze
+    ctx.save();
+    ctx.shadowColor = '#ffd43b';
+    ctx.shadowBlur = 10 + Math.sin(this.time * 4) * 4;
+    ctx.beginPath();
+    ctx.arc(0, -140, 6, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffe066';
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.moveTo(0, -146);
+    ctx.lineTo(0, -168);
+    ctx.stroke();
+    const wave = Math.sin(this.time * 5) * 3;
+    ctx.beginPath();
+    ctx.moveTo(0, -168);
+    ctx.lineTo(26, -164 + wave);
+    ctx.lineTo(0, -156);
+    ctx.closePath();
+    ctx.fillStyle = '#c92a2a';
+    ctx.fill();
+    ctx.stroke();
+    // Tor mit Goldrahmen und Krone
+    ctx.beginPath();
+    ctx.moveTo(-16, -12);
+    ctx.lineTo(-16, -40);
+    ctx.arc(0, -40, 16, Math.PI, 0);
+    ctx.lineTo(16, -12);
+    ctx.closePath();
+    ctx.fillStyle = '#5c0f0f';
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-10, -62);
+    ctx.lineTo(-10, -72);
+    ctx.lineTo(-5, -66);
+    ctx.lineTo(0, -74);
+    ctx.lineTo(5, -66);
+    ctx.lineTo(10, -72);
+    ctx.lineTo(10, -62);
+    ctx.closePath();
+    ctx.fillStyle = '#fff3bf';
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  /** Galaktisches Raumschiff: Rakete auf Landeflossen mit Bullauge, Antennen und flackerndem Antrieb. */
+  private drawSpaceship(): void {
+    const ctx = this.ctx;
+    // Antriebsflamme unter dem Rumpf
+    const flicker = 8 + Math.sin(this.time * 30) * 4;
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-14, -8);
+    ctx.quadraticCurveTo(0, 6 + flicker, 14, -8);
+    ctx.closePath();
+    ctx.fillStyle = '#ff922b';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-7, -8);
+    ctx.quadraticCurveTo(0, flicker * 0.6, 7, -8);
+    ctx.closePath();
+    ctx.fillStyle = '#ffe066';
+    ctx.fill();
+    ctx.restore();
+    // Landeflossen
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 30, -64);
+      ctx.lineTo(side * 58, -6);
+      ctx.lineTo(side * 58, 0);
+      ctx.lineTo(side * 34, -14);
+      ctx.closePath();
+      ctx.fillStyle = '#e03131';
+      ctx.fill();
+      ctx.stroke();
+    }
+    // Rumpf mit Spitze
+    ctx.beginPath();
+    ctx.moveTo(-36, -12);
+    ctx.lineTo(-36, -100);
+    ctx.quadraticCurveTo(-34, -146, 0, -170);
+    ctx.quadraticCurveTo(34, -146, 36, -100);
+    ctx.lineTo(36, -12);
+    ctx.closePath();
+    const hull = ctx.createLinearGradient(-36, 0, 36, 0);
+    hull.addColorStop(0, '#adb5bd');
+    hull.addColorStop(0.45, '#f8f9fa');
+    hull.addColorStop(1, '#868e96');
+    ctx.fillStyle = hull;
+    ctx.fill();
+    ctx.stroke();
+    // Spitze und Bauchband
+    ctx.beginPath();
+    ctx.moveTo(-22, -146);
+    ctx.quadraticCurveTo(0, -156, 22, -146);
+    ctx.quadraticCurveTo(14, -162, 0, -170);
+    ctx.quadraticCurveTo(-14, -162, -22, -146);
+    ctx.closePath();
+    ctx.fillStyle = '#e03131';
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#5c7cfa';
+    ctx.fillRect(-36, -42, 72, 10);
+    ctx.strokeRect(-36, -42, 72, 10);
+    // Bullauge mit Hundesilhouette und Sternenhimmel
+    ctx.beginPath();
+    ctx.arc(0, -92, 17, 0, Math.PI * 2);
+    ctx.fillStyle = '#1b1f3b';
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#495057';
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = OUTLINE;
+    ctx.stroke();
+    for (let i = 0; i < 4; i++) {
+      const twinkle = 0.4 + Math.sin(this.time * 5 + i * 2) * 0.4;
+      ctx.fillStyle = `rgba(255,255,255,${0.4 + twinkle})`;
+      ctx.fillRect(-10 + i * 6, -104 + (i % 2) * 6, 1.8, 1.8);
+    }
+    ctx.fillStyle = '#e8a55a';
+    ctx.beginPath();
+    ctx.arc(2, -86, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-4, -91);
+    ctx.lineTo(-6, -100);
+    ctx.lineTo(0, -93);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(165, 216, 255, 0.35)';
+    ctx.beginPath();
+    ctx.arc(-5, -98, 6, 0, Math.PI * 2);
+    ctx.fill();
+    // Einstiegsluke
+    ctx.beginPath();
+    ctx.rect(-14, -30, 28, 30);
+    ctx.fillStyle = '#495057';
+    ctx.fill();
+    ctx.stroke();
+    ctx.save();
+    ctx.shadowColor = '#69db7c';
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = Math.sin(this.time * 3) > 0 ? '#69db7c' : '#2b8a3e';
+    ctx.beginPath();
+    ctx.arc(8, -16, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /**
+   * Scharfschützen-Hund (Kampf-Booster) liegt auf der linken Dachschräge: Tarnweste, Barett und Gewehr
+   * mit Zielfernrohr. Kurz nach einem Schuss ruckt er zurück und an der Mündung blitzt es.
+   */
+  private drawSniper(base: Base, sinceShot: number): void {
+    const ctx = this.ctx;
+    const recoil = sinceShot < 0.2 ? (1 - sinceShot / 0.2) * 4 : 0;
+    ctx.save();
+    ctx.translate(base.x + this.shakeOffset(base) - 22 - recoil, WORLD.groundY + 6 - 122);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = OUTLINE;
+    ctx.fillStyle = '#5c940d';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 11, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#c98538';
+    ctx.beginPath();
+    ctx.arc(8, -8, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#8a5a2b';
+    ctx.beginPath();
+    ctx.ellipse(3, -10, 3.5, 6, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#2b8a3e';
+    ctx.beginPath();
+    ctx.ellipse(7, -15, 8, 3.5, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = OUTLINE;
+    ctx.beginPath();
+    ctx.arc(12, -8, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#212529';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(2, -4);
+    ctx.lineTo(30, -12);
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(10, -10);
+    ctx.lineTo(20, -13);
+    ctx.stroke();
+    if (sinceShot < 0.1) {
+      ctx.fillStyle = '#ffd43b';
+      ctx.beginPath();
+      ctx.arc(33, -13, 5 * (1 - sinceShot / 0.1) + 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -2355,7 +2762,27 @@ export class Renderer {
       case 'steam':
         this.drawSteam(t, x, y);
         break;
+      case 'tracer':
+        this.drawTracer(effect, t);
+        break;
     }
+  }
+
+  /** Leuchtspur des Scharfschützen: ein heller Strich vom Gewehr zum Ziel, der schnell verblasst. */
+  private drawTracer(effect: Effect, t: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = effect.color;
+    ctx.shadowColor = '#ffd43b';
+    ctx.shadowBlur = 10;
+    ctx.lineWidth = 3 * (1 - t) + 1;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(effect.x, WORLD.groundY + 8 + effect.y);
+    ctx.lineTo(effect.toX, WORLD.groundY + 8 + effect.toY);
+    ctx.stroke();
+    ctx.restore();
   }
 
   /** Katzenminze-Säckchen fliegt in hohem Bogen vom Katapult zum Gegner. */

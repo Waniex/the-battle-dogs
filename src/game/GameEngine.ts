@@ -13,6 +13,7 @@ import {
   catnipStats,
   getDogDef,
   hydrantStats,
+  isUberRarity,
   mortarStats,
 } from './config';
 import {
@@ -20,6 +21,7 @@ import {
   STATUS,
   evadeEvery,
   isKnockbackImmune,
+  isStatusImmune,
   isWaveImmune,
   resolveGuaranteedCrit,
   resolveHit,
@@ -30,7 +32,9 @@ import {
 import { MAX_DEPLOY_LIMIT, stageBossTriggers, type BossTrigger, type StageModifier } from '../data/stages';
 import { ARENA, defenseLevel, type ArenaDefenseEntry } from './arena';
 import { DOJO, dojoRankForScore } from './dojo';
-import { dogStatMultiplier, houseHpMultiplier, regenMultiplier, type BattleSetup } from './progress';
+import { dogStatMultiplier, type BattleSetup } from './progress';
+import { houseHpMultiplier, regenMultiplier, siloMultiplier, towerCoolingMultiplier } from './economy';
+import { SNIPER, type BoosterId } from './boosters';
 import type {
   Base,
   DogId,
@@ -124,6 +128,12 @@ export class GameEngine {
   enemyTreats = START_TREATS;
   /** Arena: Index des Verteidigers, der als Nächstes losgeschickt wird. */
   defenderIndex = 0;
+  /** Kampf-Booster dieses Kampfs; ein Neustart über restart() verbraucht sie. */
+  boosters: BoosterId[] = [];
+  /** Scharfschütze: Sekunden bis zum nächsten Schuss. */
+  sniperTimer: number = SNIPER.interval;
+  /** Auto-Rudel-CPU: Sekunden bis zur nächsten Entscheidung. */
+  private autoTimer = 0;
   /** Arena: Rest-Cooldown je Verteidiger (gleiche Reihenfolge wie das Verteidigungs-Team). */
   private defenderCooldowns: number[] = [];
 
@@ -143,7 +153,18 @@ export class GameEngine {
 
   constructor(setup: BattleSetup) {
     this.setup = setup;
+    this.boosters = [...(setup.boosters ?? [])];
     this.reset();
+  }
+
+  /** Neuer Versuch derselben Stage: Die gekauften Booster galten nur für den ersten Kampf. */
+  restart(): void {
+    this.boosters = [];
+    this.reset();
+  }
+
+  hasBooster(id: BoosterId): boolean {
+    return this.boosters.includes(id);
   }
 
   reset(): void {
@@ -164,8 +185,11 @@ export class GameEngine {
     this.effects = [];
     this.status = 'playing';
     this.paused = false;
-    this.treats = Math.min(this.maxTreatsFor(1), START_TREATS + this.setup.bonuses.startTreats);
-    this.bowlLevel = 1;
+    // Max-Napf-Start: Der Fressnapf steht von Beginn an auf der höchsten Stufe.
+    this.bowlLevel = this.hasBooster('maxBowl') ? BOWL_LEVELS.length : 1;
+    this.treats = Math.min(this.maxTreatsFor(this.bowlLevel), START_TREATS + this.setup.bonuses.startTreats);
+    this.sniperTimer = SNIPER.interval / 2;
+    this.autoTimer = 0;
     this.elapsed = 0;
     this.wave = 0;
     this.dogsDeployed = 0;
@@ -271,9 +295,9 @@ export class GameEngine {
     return this.setup.stage.modifiers?.includes(modifier) === true;
   }
 
-  /** Hunde, die eine Stage-Regel sperrt (NO_UBER: alle Ultra-Seltenen). */
+  /** Hunde, die eine Stage-Regel sperrt (NO_UBER: alle Ultra- und Legend-Seltenen). */
   isBlocked(id: DogId): boolean {
-    return this.hasModifier('NO_UBER') && getDogDef(id, this.setup.forms[id]).rarity === 'ultra';
+    return this.hasModifier('NO_UBER') && isUberRarity(getDogDef(id, this.setup.forms[id]).rarity);
   }
 
   /** Höchstzahl eigener Hunde auf dem Feld; null = unbegrenzt. */
@@ -419,9 +443,9 @@ export class GameEngine {
     return front;
   }
 
-  /** Lädt der Aufsatz so lange, bis er wieder feuern kann. */
+  /** Lädt der Aufsatz so lange, bis er wieder feuern kann; die Turm-Kühlung verkürzt die Ladezeit. */
   get towerChargeSeconds(): number {
-    return ATTACHMENTS[this.setup.attachment.id].chargeSeconds;
+    return ATTACHMENTS[this.setup.attachment.id].chargeSeconds * towerCoolingMultiplier(this.setup.upgrades.towerCooling);
   }
 
   togglePause(): void {
@@ -445,9 +469,9 @@ export class GameEngine {
     return this.maxTreatsFor(this.bowlLevel);
   }
 
-  /** Lager des Fressnapfs auf einer Stufe, vergrößert durch den Quantum-Napf. */
+  /** Lager des Fressnapfs auf einer Stufe, vergrößert durch den Quantum-Napf und das Leckerli-Silo. */
   private maxTreatsFor(level: number): number {
-    return Math.round(BOWL_LEVELS[level - 1].max * this.setup.bonuses.treatCap);
+    return Math.round(BOWL_LEVELS[level - 1].max * this.setup.bonuses.treatCap * siloMultiplier(this.setup.upgrades.silo));
   }
 
   get regenPerSecond(): number {
@@ -514,6 +538,8 @@ export class GameEngine {
       towerSecondsLeft: Math.max(0, this.towerChargeSeconds - this.towerCharge),
       bossSpawned: this.bossSpawned,
       enemyTreats: Math.floor(this.enemyTreats * (this.mode === 'ARENA' ? 1 : 0)),
+      boosters: [...this.boosters],
+      sniperCharge: this.hasBooster('sniper') ? 1 - this.sniperTimer / SNIPER.interval : 0,
       nextDefender: this.defense[this.defenderIndex]?.dog ?? null,
     };
   }
@@ -547,12 +573,80 @@ export class GameEngine {
 
     if (this.mode === 'ARENA') this.updateArena(dt);
     else this.updateWaves(dt);
+    if (this.hasBooster('autoCpu')) this.updateAutoPilot(dt);
+    if (this.hasBooster('sniper')) this.updateSniper(dt);
     this.updateShockwaves(dt);
     this.updateMortarShells(dt);
     for (const unit of this.units) this.updateUnit(unit, dt, true);
     this.removeFinishedUnits();
     if (this.mode === 'DOJO') this.updateDojoSignals();
     this.checkResult();
+  }
+
+  // ---------------------------------------------------------------- Kampf-Booster
+
+  /**
+   * Auto-Rudel-CPU, viermal pro Sekunde: zündet den Aufsatz bei Gruppen, Bossen oder Gefahr an der Hütte,
+   * baut den Napf in ruhigen Momenten aus und schickt sonst die teuersten bereiten Hunde zuerst.
+   * Der Spieler kann jederzeit selbst eingreifen.
+   */
+  private updateAutoPilot(dt: number): void {
+    this.autoTimer -= dt;
+    if (this.autoTimer > 0) return;
+    this.autoTimer = 0.25;
+
+    const enemies = this.units.filter((unit) => unit.side === 'enemy' && unit.hp > 0 && unit.state !== 'dead');
+    const danger = enemies.some((unit) => unit.x < this.dogBase.x + 260);
+    const threat = danger || enemies.some((unit) => unit.x < this.dogBase.x + 520);
+    const boss = enemies.some((unit) => unit.def.traits.includes('BOSS'));
+    if (this.towerCharge >= this.towerChargeSeconds && (enemies.length >= 4 || boss || danger)) this.fireTower();
+
+    const bowlCost = this.bowlUpgradeCost();
+    if (bowlCost !== null && !threat) {
+      if (this.treats >= bowlCost) this.upgradeBowl();
+      // Napf zuerst: Gespart wird nur, solange das Lager nicht fast voll ist.
+      if (this.treats < this.maxTreats * 0.85) return;
+    }
+
+    const ready = this.setup.deck
+      .filter((id) => {
+        const def = getDogDef(id, this.setup.forms[id]);
+        return !this.isBlocked(id) && this.cooldowns[id] <= 0 && this.treats >= def.cost;
+      })
+      .sort((a, b) => getDogDef(b, this.setup.forms[b]).cost - getDogDef(a, this.setup.forms[a]).cost);
+    for (const id of ready) {
+      const limit = this.deployLimit;
+      if (limit !== null && this.dogsOnField >= limit) break;
+      if (this.treats >= getDogDef(id, this.setup.forms[id]).cost) this.deploy(id);
+    }
+  }
+
+  /** Scharfschütze auf dem Hüttendach: alle 8 Sekunden ein sicherer Krit auf den Gegner mit den meisten HP. */
+  private updateSniper(dt: number): void {
+    this.sniperTimer -= dt;
+    if (this.sniperTimer > 0) return;
+    let target: Unit | null = null;
+    for (const unit of this.units) {
+      if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead') continue;
+      if (!target || unit.hp > target.hp) target = unit;
+    }
+    // Ohne Ziel bleibt das Gewehr geladen und schießt, sobald ein Gegner auftaucht.
+    if (!target) {
+      this.sniperTimer = 0;
+      return;
+    }
+    this.sniperTimer = SNIPER.interval;
+    // Mündung des Gewehrs auf dem Hüttendach (siehe Renderer.drawSniper).
+    const fromX = this.dogBase.x + 11;
+    const fromY = -137;
+    const targetY = -target.y - (target.def.hoverHeight ?? 0) - 30;
+    this.addEffect('tracer', fromX, fromY, 0.25, '', '#fff3bf', target.x, targetY);
+    this.addEffect('text', target.x, targetY - 30, 0.8, 'HEADSHOT!', '#ffd43b', target.x, 0, 15);
+    this.events.push({ type: 'sniper' });
+    const damage = SNIPER.baseDamage + target.maxHp * SNIPER.maxHpShare;
+    const hit = resolveGuaranteedCrit(Math.round(damage), this.critMultiplier('dog'));
+    const stands = target.def.traits.includes('BOSS');
+    this.applyDamage(target, hit, SNIPER.knockback, stands ? 'none' : 'force');
   }
 
   /** Dojo: Rang-Aufstieg ankündigen und die letzten 10 Sekunden ticken lassen. */
@@ -625,6 +719,7 @@ export class GameEngine {
 
   /** Friert eine Einheit ein (Bosse halb so lange) und bricht ihren laufenden Angriff ab. */
   private freezeUnit(unit: Unit, seconds: number): void {
+    if (isStatusImmune(unit.def)) return;
     const duration = unit.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1;
     unit.freezeTimer = Math.max(unit.freezeTimer, seconds * duration);
     if (unit.state === 'attack') {

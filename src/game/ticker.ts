@@ -1,4 +1,4 @@
-import { DOGS, getDogDef } from './config';
+import { DOGS, getDogDef, isUberRarity } from './config';
 import { seededRandom } from './arena';
 import type { DogId } from './types';
 
@@ -49,9 +49,9 @@ export function cleanTickerDetail(raw: string): string {
     .slice(0, TICKER.detailMax);
 }
 
-/** Meldung für Ultra-Seltene Hunde aus einer Ziehung; null ohne Ultra-Seltene. */
+/** Meldung für Ultra- und Legend-Seltene Hunde aus einer Ziehung; null ohne sie. */
 export function ultraPullDraft(dogs: ReadonlyArray<DogId>): TickerDraft | null {
-  const ultras = dogs.filter((id) => DOGS[id].rarity === 'ultra');
+  const ultras = dogs.filter((id) => isUberRarity(DOGS[id].rarity));
   if (ultras.length === 0) return null;
   const counts = new Map<DogId, number>();
   for (const id of ultras) counts.set(id, (counts.get(id) ?? 0) + 1);

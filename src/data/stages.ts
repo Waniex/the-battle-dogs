@@ -1,4 +1,4 @@
-import { BOSS, DOGS, ENEMIES } from '../game/config';
+import { BOSS, DOGS, ENEMIES, isUberRarity } from '../game/config';
 import type { DogId, DogTagKind, EnemyId, StageId, Trait, WorldNumber } from '../game/types';
 
 /**
@@ -33,9 +33,9 @@ export const STAGE_MODIFIERS: Record<StageModifier, { icon: string; label: strin
 /** Höchstzahl eigener Hunde auf dem Feld unter MAX_DEPLOY_10. */
 export const MAX_DEPLOY_LIMIT = 10;
 
-/** Ob ein Hund unter den Stage-Regeln mitkämpfen darf (NO_UBER sperrt Ultra-Seltene). */
+/** Ob ein Hund unter den Stage-Regeln mitkämpfen darf (NO_UBER sperrt Ultra- und Legend-Seltene). */
 export function isDogAllowedInStage(stage: ArenaDef, id: DogId): boolean {
-  return !(stage.modifiers?.includes('NO_UBER') && DOGS[id].rarity === 'ultra');
+  return !(stage.modifiers?.includes('NO_UBER') && isUberRarity(DOGS[id].rarity));
 }
 
 /** Warum das Deck in dieser Stage nicht antreten darf, oder null, wenn es passt. */
@@ -231,8 +231,12 @@ const TREASURE_WEIGHTS: ReadonlyArray<[TreasureQuality, number]> = [
  * Würfelt den Schatz-Fund nach einem Sieg aus. Liefert die Qualität oder null, wenn nichts gefunden wurde.
  * `random` liefert Zahlen in [0, 1).
  */
-export function rollTreasure(random: () => number, guaranteed: boolean): TreasureQuality | null {
-  if (!guaranteed && random() >= TREASURE_FIND_CHANCE) return null;
+export function rollTreasure(
+  random: () => number,
+  guaranteed: boolean,
+  findChance: number = TREASURE_FIND_CHANCE,
+): TreasureQuality | null {
+  if (!guaranteed && random() >= findChance) return null;
   const total = TREASURE_WEIGHTS.reduce((sum, [, weight]) => sum + weight, 0);
   let roll = random() * total;
   for (const [quality, weight] of TREASURE_WEIGHTS) {

@@ -1,3 +1,5 @@
+import type { BoosterId } from './boosters';
+
 export type Side = 'dog' | 'enemy';
 
 export type DogId =
@@ -12,14 +14,28 @@ export type DogId =
   | 'husky'
   | 'cerberus'
   | 'goldwachhund'
+  | BannerDogId
   | CrazedDogId;
+
+/** Die zehn Banner-Hunde aus den rotierenden Kapsel-Bannern (v8). */
+export type BannerDogId =
+  | 'donnerterrier'
+  | 'felsdogge'
+  | 'sturmspitz'
+  | 'saebelzahn'
+  | 'mammut'
+  | 'raptor'
+  | 'trex'
+  | 'cyberpinscher'
+  | 'anubis'
+  | 'fenrir';
 
 /**
  * 'starter' = Basis-Hund (Start oder Stage-Belohnung), 'exclusive' = nur über die
  * 7-Tage-Stempelkarte erhältlich, 'crazed' = Verrückter Hund aus den Wochenend-Events,
- * der Rest kommt aus Kapseln.
+ * der Rest kommt aus Kapseln; 'legend' ist die seltenste Kapsel-Stufe (Legend Selten).
  */
-export type Rarity = 'starter' | 'rare' | 'super' | 'ultra' | 'exclusive' | 'crazed';
+export type Rarity = 'starter' | 'rare' | 'super' | 'ultra' | 'legend' | 'exclusive' | 'crazed';
 
 /** Statuseffekt, den ein Treffer auslösen kann. */
 export type StatusEffect = 'slow' | 'freeze' | 'knockback';
@@ -83,7 +99,9 @@ export type Ability =
   /** Chance, Ziele mit diesen Attributen sofort zurückzuschleudern. */
   | { type: 'KNOCKBACK'; chance: number; traits: Trait[] }
   /** Lässt sich weder zurückschleudern noch schubsen (Samurai-Luchs); nur der Tod wirft die Einheit um. */
-  | { type: 'KNOCKBACK_IMMUNE' };
+  | { type: 'KNOCKBACK_IMMUNE' }
+  /** Immun gegen alle Statuseffekte: Verlangsamen, Einfrieren und Rückstoß durch Fähigkeiten oder Wellen. */
+  | { type: 'STATUS_IMMUNE' };
 
 /** Art eines Treffers, bestimmt Popup und Sound. */
 export type HitKind = 'normal' | 'strong' | 'crit' | 'blocked' | 'resisted';
@@ -281,7 +299,9 @@ export type EffectKind =
   /** Fliegendes Katzenminze-Säckchen vom Katapult zum Ziel. */
   | 'catnipShot'
   /** Weißer Dampf, wo der Hydrant eine Boss-Druckwelle löscht. */
-  | 'steam';
+  | 'steam'
+  /** Leuchtspur eines Schusses vom Scharfschützen auf dem Hüttendach zum Ziel. */
+  | 'tracer';
 
 export interface Effect {
   kind: EffectKind;
@@ -351,7 +371,9 @@ export type GameEvent =
   /** Dojo: Sekunden-Ticken im letzten Countdown. */
   | { type: 'tick'; secondsLeft: number }
   /** Dojo: Zeit abgelaufen, Gong. */
-  | { type: 'timeUp' };
+  | { type: 'timeUp' }
+  /** Schuss des Scharfschützen-Hunds (Kampf-Booster). */
+  | { type: 'sniper' };
 
 export interface SlotSnapshot {
   id: DogId;
@@ -409,4 +431,8 @@ export interface HudSnapshot {
   enemyTreats: number;
   /** Arena: Hund, den der Gegner als Nächstes schickt; null außerhalb der Arena. */
   nextDefender: DogId | null;
+  /** Aktive Kampf-Booster. */
+  boosters: BoosterId[];
+  /** Scharfschütze: Ladestand bis zum nächsten Schuss von 0 bis 1 (0 ohne Booster). */
+  sniperCharge: number;
 }

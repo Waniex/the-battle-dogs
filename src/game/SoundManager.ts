@@ -3,7 +3,7 @@ import type { AttachmentId, DogId, GameEvent, HitKind, ProjectileKind } from './
 type Wave = OscillatorType;
 
 /** Seltenheit des besten Kapsel-Funds, nach ihr richtet sich die Fanfare. */
-export type FanfareRarity = 'rare' | 'super' | 'ultra';
+export type FanfareRarity = 'rare' | 'super' | 'ultra' | 'legend';
 
 interface NoiseOptions {
   /** Länge in Sekunden. */
@@ -38,6 +38,43 @@ const BARKS: Record<DogId, Array<[number, number]>> = {
   goldwachhund: [
     [220, 0.16],
     [330, 0.1],
+  ],
+  donnerterrier: [
+    [480, 0.07],
+    [620, 0.05],
+  ],
+  felsdogge: [[110, 0.26]],
+  sturmspitz: [
+    [700, 0.06],
+    [900, 0.08],
+  ],
+  saebelzahn: [[230, 0.14]],
+  mammut: [
+    [80, 0.32],
+    [70, 0.2],
+  ],
+  raptor: [
+    [760, 0.04],
+    [860, 0.04],
+    [960, 0.05],
+  ],
+  trex: [
+    [90, 0.22],
+    [130, 0.3],
+  ],
+  cyberpinscher: [
+    [600, 0.05],
+    [1200, 0.04],
+  ],
+  anubis: [
+    [160, 0.2],
+    [240, 0.2],
+    [320, 0.24],
+  ],
+  fenrir: [
+    [130, 0.1],
+    [260, 0.08],
+    [520, 0.12],
   ],
   // Verrückte Hunde: tief verzerrtes Doppelkläffen
   crazed_dackel: [
@@ -165,6 +202,10 @@ export class SoundManager {
         this.explosion(0.8, 0.16);
         this.tone('sine', 90, 30, 0.5, 0.12);
         break;
+      case 'sniper':
+        this.explosion(0.25, 0.08);
+        this.tone('square', 1600, 220, 0.09, 0.08);
+        break;
       case 'boss':
         this.bossSiren();
         break;
@@ -221,7 +262,15 @@ export class SoundManager {
 
   /** Fanfare beim Öffnen: eigener Akkord pro Seltenheit, Ultra mit Becken und Oktavsprung. */
   capsuleOpen(best: FanfareRarity): void {
-    if (best === 'ultra') {
+    if (best === 'legend') {
+      // Legend Selten: kristallines Glockenspiel, aufsteigende Akkorde und ein langer Hall-Schimmer
+      this.melody([NOTE.C6, NOTE.E6, NOTE.G6, NOTE.E6, NOTE.G6, NOTE.C6], 0.07, 'sine', 0.05);
+      this.chord([NOTE.A5, NOTE.C6, NOTE.E6], 0.3, 'square', 0.03, 0.45);
+      this.chord([NOTE.B5, NOTE.E6, NOTE.G6], 0.3, 'square', 0.03, 0.72);
+      this.chord([NOTE.C5, NOTE.G5, NOTE.C6, NOTE.E6, NOTE.G6], 2, 'sawtooth', 0.025, 1);
+      this.melody([NOTE.G6, NOTE.E6, NOTE.G6, NOTE.C6], 0.12, 'triangle', 0.045, 1);
+      this.noise({ length: 2, volume: 0.07, delay: 1, filter: 'highpass', from: 8000, to: 2500 });
+    } else if (best === 'ultra') {
       this.chord([NOTE.C5, NOTE.E5, NOTE.G5], 0.25, 'square', 0.035);
       this.chord([NOTE.D5, NOTE.F5, NOTE.A5], 0.25, 'square', 0.035, 0.22);
       this.chord([NOTE.E5, NOTE.G5, NOTE.B5], 0.25, 'square', 0.035, 0.44);

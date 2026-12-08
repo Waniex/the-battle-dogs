@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { describeAbility } from '../game/combat';
 import { ATTACHMENTS, DOG_TAG_INFO, DOG_TAG_ORDER, WORLD, describeAttachment, getDogDef } from '../game/config';
+import { BOOSTERS, type BoosterId } from '../game/boosters';
 import { GameEngine } from '../game/GameEngine';
+import type { HouseSkinId } from '../game/houseSkins';
 import { Renderer } from '../game/Renderer';
 import { SoundManager } from '../game/SoundManager';
 import { DOJO_THEME_LABEL, dojoRankForScore, dojoWaveTheme, nextDojoRank } from '../game/dojo';
@@ -40,8 +42,15 @@ interface GameScreenProps {
   attachment: BattleSetup['attachment'];
   /** Arena: Verteidigungs-Team des Gegners. */
   arenaDefense?: ReadonlyArray<ArenaDefenseEntry>;
-  /** Kampagne: wird genau einmal pro Kampf aufgerufen und liefert die gutgeschriebene Belohnung. */
-  onBattleEnd: (won: boolean, enemyBaseHpRatio: number) => BattleReward;
+  /** Bereits bezahlte Kampf-Booster; gelten nur für den ersten Durchgang, „Nochmal spielen" startet ohne. */
+  boosters?: ReadonlyArray<BoosterId>;
+  /** Design der eigenen Hütte. */
+  houseSkin?: HouseSkinId;
+  /**
+   * Kampagne: wird genau einmal pro Kampf aufgerufen und liefert die gutgeschriebene Belohnung.
+   * boosters sind die in diesem Durchgang aktiven Booster (z. B. für das Schatz-Radar).
+   */
+  onBattleEnd: (won: boolean, enemyBaseHpRatio: number, boosters: ReadonlyArray<BoosterId>) => BattleReward;
   /** Dojo: wird genau einmal pro Durchgang aufgerufen und liefert das Zeugnis. */
   onDojoEnd: (score: number, wave: number) => DojoReport;
   /**
@@ -64,6 +73,8 @@ export function GameScreen({
   bonuses,
   attachment,
   arenaDefense,
+  boosters,
+  houseSkin,
   onBattleEnd,
   onDojoEnd,
   onArenaEnd,
@@ -72,7 +83,9 @@ export function GameScreen({
 }: GameScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Upgrades, Deck, Boni und Aufsatz gelten für den ganzen Kampf, deshalb wird die Engine nur einmal gebaut.
-  const [engine] = useState(() => new GameEngine({ mode, stage, upgrades, deck, forms, bonuses, attachment, arenaDefense }));
+  const [engine] = useState(
+    () => new GameEngine({ mode, stage, upgrades, deck, forms, bonuses, attachment, arenaDefense, boosters, houseSkin }),
+  );
   const [hud, setHud] = useState<HudSnapshot>(() => engine.getHudSnapshot());
   const [muted, setMuted] = useState(sound.muted);
   const [reward, setReward] = useState<BattleReward | null>(null);
@@ -133,7 +146,7 @@ export function GameScreen({
           if (arenaEnd) void arenaEnd(engine.status === 'won').then(setArenaResult);
         } else {
           const ratio = engine.enemyBase.hp / engine.enemyBase.maxHp;
-          setReward(onBattleEndRef.current(engine.status === 'won', ratio));
+          setReward(onBattleEndRef.current(engine.status === 'won', ratio, [...engine.boosters]));
         }
       }
       renderer.render(engine, delta);
@@ -164,7 +177,7 @@ export function GameScreen({
 
   const restart = useCallback(() => {
     sound.unlock();
-    engine.reset();
+    engine.restart();
     rewardedRef.current = false;
     setReward(null);
     setReport(null);
@@ -198,20 +211,24 @@ export function GameScreen({
   const upcomingRank = nextDojoRank(hud.score);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3">
-      <div className="relative overflow-hidden rounded-2xl border-4 border-stone-900 bg-sky-200 shadow-[0_6px_0_0_#1c1917]">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 max-sm:gap-2 max-sm:p-2 2xl:max-w-7xl short:h-dvh short:max-w-none short:gap-1 short:p-1">
+      {/*
+        Im Handy-Querformat bestimmt die Bildschirmhöhe die Breite des Spielfelds: Höhe minus
+        untere Leiste (84 px), Ränder und Abstände, mal Seitenverhältnis 1200 : 440, plus Rahmen.
+      */}
+      <div className="relative overflow-hidden rounded-2xl border-4 border-stone-900 bg-sky-200 shadow-[0_6px_0_0_#1c1917] short:mx-auto short:w-[min(100%,calc((100dvh-104px)*2.7273+8px))] short:rounded-xl short:shadow-none">
         {/*
-          Obere HUD-Leiste: Auf großen Bildschirmen schweben die Kästen über dem Canvas (lg:contents löst
-          die Leiste auf), auf schmalen stehen sie als eigene Zeile darüber und verdecken nichts.
+          Obere HUD-Leiste: Auf großen Bildschirmen und im Handy-Querformat schweben die Kästen über dem
+          Canvas (contents löst die Leiste auf), im Hochformat stehen sie als eigene Zeile darüber und verdecken nichts.
         */}
-        <div className="flex flex-wrap items-start justify-between gap-2 border-b-4 border-stone-900 bg-amber-50 p-2 lg:contents">
+        <div className="flex items-stretch justify-between gap-1.5 border-b-4 border-stone-900 bg-amber-50 p-1.5 sm:items-start sm:gap-2 sm:p-2 short:contents lg:contents">
         {/* Leckerli-Zähler */}
-        <div className="rounded-xl border-2 border-stone-900 bg-amber-100/95 px-3 py-1 text-stone-900 shadow-[0_3px_0_0_#1c1917] lg:absolute lg:left-3 lg:top-3">
-          <div className="text-xs font-bold uppercase tracking-wide text-amber-800">Leckerlis</div>
-          <div className="text-xl font-black tabular-nums leading-tight">
-            🦴 {hud.treats} <span className="text-sm font-bold text-stone-500">/ {hud.maxTreats}</span>
+        <div className="rounded-xl border-2 border-stone-900 bg-amber-100/95 px-3 py-1 shrink-0 text-stone-900 shadow-[0_3px_0_0_#1c1917] max-sm:rounded-lg max-sm:px-2 max-sm:py-0.5 short:absolute short:left-1.5 short:top-1.5 short:z-10 short:rounded-lg short:px-2 short:py-0.5 lg:absolute lg:left-3 lg:top-3">
+          <div className="text-xs font-bold uppercase tracking-wide text-amber-800 max-sm:hidden short:hidden">Leckerlis</div>
+          <div className="text-xl font-black tabular-nums leading-tight max-sm:text-base short:text-base">
+            🦴 {hud.treats} <span className="text-sm font-bold text-stone-500 short:text-xs">/ {hud.maxTreats}</span>
           </div>
-          <div className="text-xs font-semibold text-stone-600">+{hud.regenPerSecond} pro Sekunde</div>
+          <div className="text-xs font-semibold text-stone-600 short:text-[10px]">+{hud.regenPerSecond} pro Sekunde</div>
           {hud.deployLimit !== null && (
             <div
               className={`mt-0.5 rounded-md px-1.5 text-xs font-black tabular-nums ${
@@ -222,25 +239,26 @@ export function GameScreen({
               🐕 {hud.dogsOnField} / {hud.deployLimit} auf dem Feld
             </div>
           )}
+          {hud.boosters.length > 0 && <BoosterBadges boosters={hud.boosters} sniperCharge={hud.sniperCharge} />}
         </div>
 
         {/* Wellen-Anzeige (im Endbildschirm ausgeblendet, damit sie die Überschrift nicht stört) */}
-        <div className={`order-last w-full rounded-xl sm:order-none sm:w-auto lg:absolute lg:left-1/2 lg:top-3 lg:-translate-x-1/2 ${hud.status === 'playing' ? '' : 'lg:hidden'} border-2 border-stone-900 bg-white/90 px-3 py-1 text-center text-stone-900 shadow-[0_3px_0_0_#1c1917]`}>
+        <div className={`min-w-0 flex-1 rounded-xl max-sm:rounded-lg max-sm:px-1.5 max-sm:py-0.5 sm:flex-none short:absolute short:left-1/2 short:top-1.5 short:z-10 short:w-auto short:-translate-x-1/2 short:rounded-lg short:px-2 short:py-0 lg:absolute lg:left-1/2 lg:top-3 lg:-translate-x-1/2 ${hud.status === 'playing' ? '' : 'short:hidden lg:hidden'} border-2 border-stone-900 bg-white/90 px-3 py-1 text-center text-stone-900 shadow-[0_3px_0_0_#1c1917]`}>
           {isDojo ? (
             <>
               <div
-                className={`text-2xl font-black tabular-nums leading-tight ${hud.timeLeft <= 15 ? 'text-red-600' : ''}`}
+                className={`text-2xl font-black tabular-nums leading-tight short:text-base ${hud.timeLeft <= 15 ? 'text-red-600' : ''}`}
               >
                 ⏱ {formatClock(hud.timeLeft)}
               </div>
-              <div className="text-sm font-black">
+              <div className="text-sm font-black short:text-xs">
                 Welle {hud.wave}
                 {hud.wave > 0 && (
                   <span className="font-bold text-stone-600"> · {DOJO_THEME_LABEL[dojoWaveTheme(hud.wave)]}</span>
                 )}
               </div>
-              <div className="text-base font-black tabular-nums text-fuchsia-800">{formatScore(hud.score)} Punkte</div>
-              <div className="text-xs font-bold text-stone-600">
+              <div className="text-base font-black tabular-nums text-fuchsia-800 short:text-sm">{formatScore(hud.score)} Punkte</div>
+              <div className="text-xs font-bold text-stone-600 max-sm:hidden short:hidden">
                 Rang: {liveRank.name}
                 {upcomingRank && (
                   <span className="tabular-nums"> · noch {formatScore(upcomingRank.minScore - hud.score)}</span>
@@ -249,9 +267,9 @@ export function GameScreen({
             </>
           ) : isArena ? (
             <>
-              <div className="text-xs font-bold text-stone-600">{stage.name}</div>
+              <div className="truncate text-xs font-bold text-stone-600 max-sm:hidden short:hidden">{stage.name}</div>
               <div
-                className={`text-xl font-black tabular-nums leading-tight ${hud.timeLeft <= 30 ? 'text-red-600' : ''}`}
+                className={`text-xl font-black short:text-base tabular-nums leading-tight ${hud.timeLeft <= 30 ? 'text-red-600' : ''}`}
               >
                 ⏱ {formatClock(hud.timeLeft)}
               </div>
@@ -266,7 +284,7 @@ export function GameScreen({
             </>
           ) : (
             <>
-              <div className="text-xs font-bold text-stone-600">{stage.name}</div>
+              <div className="truncate text-xs font-bold text-stone-600 max-sm:hidden short:hidden">{stage.name}</div>
               <div className="text-sm font-black">Welle {hud.wave}</div>
               <div className="text-xs font-semibold tabular-nums text-stone-600">
                 nächste in {Math.ceil(hud.nextWaveIn)} s
@@ -275,7 +293,7 @@ export function GameScreen({
           )}
         </div>
 
-        <div className="flex gap-2 lg:absolute lg:right-3 lg:top-3">
+        <div className="flex shrink-0 gap-1 sm:gap-2 short:absolute short:right-1.5 short:top-1.5 short:z-10 short:gap-1 lg:absolute lg:right-3 lg:top-3">
           <HudButton label={muted ? 'Ton an' : 'Ton aus'} onClick={toggleMute}>
             {muted ? '🔇' : '🔊'}
           </HudButton>
@@ -416,12 +434,12 @@ export function GameScreen({
         Untere HUD-Leiste: Fressnapf links, Einheiten-Slots in der Mitte, Hütten-Aufsatz rechts.
         Auf schmalen Bildschirmen stehen Fressnapf und Aufsatz nebeneinander und die Slots als Raster darunter.
       */}
-      <div className="grid grid-cols-2 items-stretch gap-2 sm:grid-cols-[auto_minmax(0,1fr)_auto] lg:gap-3">
+      <div className="grid grid-cols-2 items-stretch gap-2 sm:grid-cols-[auto_minmax(0,1fr)_auto] short:h-[84px] short:shrink-0 short:gap-1 lg:gap-3">
         <button
           type="button"
           onClick={upgradeBowl}
           disabled={hud.bowlUpgradeCost === null}
-          className={`flex w-full flex-col items-center justify-center rounded-2xl border-4 border-stone-900 px-1 py-2 text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none sm:w-24 lg:w-32 ${
+          className={`flex w-full flex-col items-center justify-center rounded-2xl border-4 border-stone-900 px-1 py-2 text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none max-sm:rounded-xl max-sm:py-1 max-sm:shadow-[0_3px_0_0_#1c1917] sm:w-24 short:w-20 short:rounded-xl short:py-0.5 short:shadow-[0_3px_0_0_#1c1917] lg:w-32 ${
             hud.bowlUpgradeCost === null
               ? 'bg-yellow-300'
               : hud.bowlAffordable
@@ -429,15 +447,15 @@ export function GameScreen({
                 : 'bg-stone-300 text-stone-500'
           }`}
         >
-          <span className="text-3xl leading-none">🥣</span>
+          <span className="text-3xl leading-none max-sm:text-2xl short:text-xl">🥣</span>
           <span className="text-sm font-black">Fressnapf</span>
-          <span className="text-xs font-bold">
+          <span className="text-xs font-bold short:text-[10px] short:leading-tight">
             Level {hud.bowlLevel} / {hud.bowlMaxLevel}
           </span>
-          <span className="mt-1 rounded-md bg-stone-900 px-2 py-0.5 text-xs font-black tabular-nums text-white">
+          <span className="mt-1 rounded-md bg-stone-900 px-2 py-0.5 text-xs font-black tabular-nums text-white short:mt-0 short:py-0">
             {hud.bowlUpgradeCost === null ? 'MAX' : `🦴 ${hud.bowlUpgradeCost}`}
           </span>
-          <span className="mt-0.5 text-[10px] font-bold text-stone-600">Taste Q</span>
+          <span className="mt-0.5 text-[10px] font-bold text-stone-600 max-sm:hidden short:hidden">Taste Q</span>
         </button>
 
         <div className="order-last col-span-2 grid min-w-0 grid-cols-5 gap-1 sm:order-none sm:col-span-1 sm:flex sm:items-stretch sm:justify-center sm:gap-2">
@@ -450,24 +468,52 @@ export function GameScreen({
           type="button"
           onClick={fireTower}
           title={`${ATTACHMENTS[hud.towerId].name} (Level ${hud.towerLevel}): ${describeAttachment(hud.towerId, hud.towerLevel)}`}
-          className={`flex w-full flex-col items-center justify-center rounded-2xl border-4 border-stone-900 px-1 py-2 text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none sm:w-24 lg:w-32 ${
+          className={`flex w-full flex-col items-center justify-center rounded-2xl border-4 border-stone-900 px-1 py-2 text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none max-sm:rounded-xl max-sm:py-1 max-sm:shadow-[0_3px_0_0_#1c1917] sm:w-24 short:w-20 short:rounded-xl short:py-0.5 short:shadow-[0_3px_0_0_#1c1917] lg:w-32 ${
             hud.towerReady ? 'animate-pulse bg-yellow-300 hover:bg-yellow-200' : 'bg-stone-300 text-stone-500'
           }`}
         >
-          <span className="text-3xl leading-none">{ATTACHMENTS[hud.towerId].icon}</span>
-          <span className="text-center text-xs font-black leading-tight lg:text-sm">{ATTACHMENTS[hud.towerId].name}</span>
+          <span className="text-3xl leading-none max-sm:text-2xl short:text-xl">{ATTACHMENTS[hud.towerId].icon}</span>
+          <span className="text-center text-xs font-black leading-tight short:line-clamp-1 short:text-[10px] lg:text-sm">{ATTACHMENTS[hud.towerId].name}</span>
           <span className="text-xs font-bold tabular-nums">
             {hud.towerReady ? 'WUFF! Bereit' : `lädt ${Math.ceil(hud.towerSecondsLeft)} s`}
           </span>
-          <span className="mt-1 block h-2 w-full overflow-hidden rounded-full border border-stone-900 bg-stone-500">
+          <span className="mt-1 block h-2 w-full shrink-0 overflow-hidden rounded-full border border-stone-900 bg-stone-500 short:mt-0.5">
             <span
               className={`block h-full ${hud.towerReady ? 'bg-yellow-400' : 'bg-sky-400'}`}
               style={{ width: `${hud.towerCharge * 100}%` }}
             />
           </span>
-          <span className="mt-0.5 text-[10px] font-bold text-stone-600">Taste W</span>
+          <span className="mt-0.5 text-[10px] font-bold text-stone-600 max-sm:hidden short:hidden">Taste W</span>
         </button>
       </div>
+
+      <p className="hidden text-center text-xs font-bold text-stone-500 max-sm:portrait:block">
+        📱↻ Dreh dein Handy quer, dann wird das Spielfeld deutlich größer.
+      </p>
+    </div>
+  );
+}
+
+/** Aktive Kampf-Booster unter dem Leckerli-Zähler; der Scharfschütze zeigt seine Ladung. */
+function BoosterBadges({ boosters, sniperCharge }: { boosters: ReadonlyArray<BoosterId>; sniperCharge: number }) {
+  return (
+    <div className="mt-1 flex flex-wrap gap-1">
+      {boosters.map((id) => (
+        <span
+          key={id}
+          title={`${BOOSTERS[id].name}: ${BOOSTERS[id].description}`}
+          className="relative overflow-hidden rounded-md border-2 border-stone-900 bg-white px-1 text-sm leading-tight"
+        >
+          {id === 'sniper' && (
+            <span
+              className="absolute inset-y-0 left-0 bg-lime-300"
+              style={{ width: `${Math.round(sniperCharge * 100)}%` }}
+              aria-hidden
+            />
+          )}
+          <span className="relative">{BOOSTERS[id].icon}</span>
+        </span>
+      ))}
     </div>
   );
 }
@@ -489,15 +535,15 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
       type="button"
       onClick={() => onDeploy(slot.id)}
       title={[`${slot.name} – ${def.role}`, ...def.abilities.map(describeAbility)].join('\n')}
-      className={`relative flex w-full min-w-0 flex-col items-center overflow-hidden rounded-xl border-4 border-stone-900 px-0.5 pb-1.5 pt-1 sm:w-28 sm:shrink sm:rounded-2xl sm:px-1 sm:pb-2 text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none ${
+      className={`relative flex w-full min-w-0 flex-col items-center overflow-hidden rounded-xl border-4 border-stone-900 px-0.5 pb-1.5 pt-1 sm:w-28 sm:shrink sm:rounded-2xl sm:px-1 sm:pb-2 short:w-24 short:rounded-xl short:pb-1 short:pt-0.5 short:shadow-[0_3px_0_0_#1c1917] text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none ${
         slot.ready ? 'bg-lime-200 hover:bg-lime-100' : 'bg-stone-300'
       }`}
     >
       <span className="absolute left-1.5 top-1 rounded bg-stone-900 px-1.5 text-[10px] font-black text-white">
         {hotkey}
       </span>
-      <UnitIcon kind={slot.id} form={slot.form} className={`h-10 w-auto sm:h-14 ${slot.ready ? '' : 'opacity-50 grayscale'}`} />
-      <span className="flex min-h-8 max-w-full items-center break-words text-center text-[9px] font-black leading-tight sm:break-normal sm:text-xs">
+      <UnitIcon kind={slot.id} form={slot.form} className={`h-10 w-auto sm:h-14 short:h-9 ${slot.ready ? '' : 'opacity-50 grayscale'}`} />
+      <span className="flex min-h-8 max-w-full items-center break-words text-center text-[9px] font-black leading-tight sm:break-normal sm:text-xs short:hidden">
         {slot.name}
       </span>
       <span
@@ -508,7 +554,7 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
         🦴 {slot.cost}
       </span>
       {/* Cooldown-Balken */}
-      <span className="mt-1.5 block h-2 w-full overflow-hidden rounded-full border border-stone-900 bg-stone-500">
+      <span className="mt-1.5 block h-2 w-full overflow-hidden rounded-full border border-stone-900 bg-stone-500 short:mt-1">
         <span
           className={`block h-full ${onCooldown ? 'bg-sky-400' : 'bg-lime-500'}`}
           style={{ width: `${readyPercent}%` }}
@@ -516,7 +562,7 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
       </span>
       {slot.blocked ? (
         <span
-          className="pointer-events-none absolute inset-x-0 top-0 flex h-16 flex-col items-center justify-center bg-red-900/55 text-center text-[10px] font-black leading-tight text-white"
+          className="pointer-events-none absolute inset-x-0 top-0 flex h-16 short:h-11 flex-col items-center justify-center bg-red-900/55 text-center text-[10px] font-black leading-tight text-white"
           title="Stage-Regel: keine Ultra-Seltenen"
         >
           <span className="text-2xl leading-none">🚫</span>
@@ -524,7 +570,7 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
         </span>
       ) : (
         onCooldown && (
-          <span className="pointer-events-none absolute inset-x-0 top-0 flex h-16 items-center justify-center bg-stone-900/45 text-lg font-black tabular-nums text-white">
+          <span className="pointer-events-none absolute inset-x-0 top-0 flex h-16 short:h-11 items-center justify-center bg-stone-900/45 text-lg font-black tabular-nums text-white">
             {slot.cooldownRemaining.toFixed(1)}
           </span>
         )
@@ -540,7 +586,7 @@ function HudButton({ label, onClick, children }: { label: string; onClick: () =>
       aria-label={label}
       title={label}
       onClick={onClick}
-      className="flex h-10 w-10 items-center justify-center rounded-xl border-2 border-stone-900 bg-white/90 text-lg shadow-[0_3px_0_0_#1c1917] transition hover:bg-white active:translate-y-0.5 active:shadow-none"
+      className="flex h-10 w-10 items-center justify-center rounded-xl border-2 short:h-8 short:w-8 short:rounded-lg short:text-base border-stone-900 bg-white/90 text-lg shadow-[0_3px_0_0_#1c1917] transition hover:bg-white active:translate-y-0.5 active:shadow-none"
     >
       {children}
     </button>
@@ -635,10 +681,12 @@ interface BigButtonProps {
   onClick: () => void;
   variant?: 'primary' | 'secondary';
   disabled?: boolean;
+  /** Zusätzliche Klassen, etwa kompaktere Maße im Handy-Querformat. */
+  className?: string;
   children: string;
 }
 
-export function BigButton({ onClick, variant = 'primary', disabled = false, children }: BigButtonProps) {
+export function BigButton({ onClick, variant = 'primary', disabled = false, className = '', children }: BigButtonProps) {
   return (
     <button
       type="button"
@@ -646,7 +694,7 @@ export function BigButton({ onClick, variant = 'primary', disabled = false, chil
       disabled={disabled}
       className={`rounded-2xl border-4 border-stone-900 px-6 py-3 text-lg font-black text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none disabled:cursor-not-allowed disabled:opacity-50 disabled:active:translate-y-0 disabled:active:shadow-[0_5px_0_0_#1c1917] ${
         variant === 'primary' ? 'bg-yellow-300 hover:bg-yellow-200' : 'bg-white hover:bg-stone-100'
-      }`}
+      } ${className}`}
     >
       {children}
     </button>

@@ -1,3 +1,4 @@
+import { DOG_LEVEL_CAP } from './economy';
 import { DECK_SIZE, DOG_BASE_HP, DOGS, DOG_ORDER, EVOLUTION_LEVEL, TRUE_FORM_LEVEL, getDogDef } from './config';
 import type { ArenaDef, StageTheme } from '../data/stages';
 import type { DogForm, DogId } from './types';
@@ -28,8 +29,8 @@ export const ARENA = {
   aiLevelBonus: 1,
   /** Pro so viele Wertungspunkte über 1000 bekommen KI-Teams ein Level mehr. */
   aiRatingPerLevel: 70,
-  /** Höchstes Gesamtlevel eines Hundes (Level 10 plus 10 Bonus-Level). */
-  maxDogLevel: 20,
+  /** Höchstes Gesamtlevel eines Hundes (gekaufte Level plus Bonus-Level, ab v8 bis 50). */
+  maxDogLevel: DOG_LEVEL_CAP,
   winXp: 250,
   lossXp: 60,
   /** Zeitlimit in Sekunden; danach gewinnt die Hütte mit dem höheren HP-Anteil. */
@@ -40,7 +41,7 @@ export const ARENA = {
 export interface ArenaDefenseEntry {
   dog: DogId;
   form: DogForm;
-  /** Gesamtlevel aus Level und Bonus-Level, 1 bis 20. */
+  /** Gesamtlevel aus Level und Bonus-Level, 1 bis 50. */
   level: number;
 }
 
@@ -218,6 +219,7 @@ function aiPool(level: number): DogId[] {
   return DOG_ORDER.filter((id) => {
     const rarity = DOGS[id].rarity;
     if (rarity === 'exclusive' || rarity === 'crazed') return false;
+    if (rarity === 'legend') return level >= 16;
     if (rarity === 'ultra') return level >= 12;
     if (rarity === 'super') return level >= 6;
     return true;

@@ -109,6 +109,7 @@ export const STATUS = {
  */
 export function rollStatusEffects(attacker: UnitDef, target: UnitDef, random: () => number): StatusEffect[] {
   const effects: StatusEffect[] = [];
+  if (isStatusImmune(target)) return effects;
   const unshakable = target.traits.includes('BOSS') || isKnockbackImmune(target);
   for (const ability of attacker.abilities) {
     if (ability.type !== 'SLOW' && ability.type !== 'FREEZE' && ability.type !== 'KNOCKBACK') continue;
@@ -129,6 +130,11 @@ export function isWaveImmune(def: UnitDef): boolean {
 
 export function isKnockbackImmune(def: UnitDef): boolean {
   return def.abilities.some((ability) => ability.type === 'KNOCKBACK_IMMUNE');
+}
+
+/** Kein Statuseffekt wirkt auf diese Einheit (Mecha-Fenrir). */
+export function isStatusImmune(def: UnitDef): boolean {
+  return def.abilities.some((ability) => ability.type === 'STATUS_IMMUNE');
 }
 
 /** Jeder wievielte Treffer verfehlt die Einheit; 0 = weicht nie aus. */
@@ -164,5 +170,7 @@ export function describeAbility(ability: Ability): string {
       return `Weicht jedem ${ability.every}. Treffer aus`;
     case 'KNOCKBACK_IMMUNE':
       return 'Immun gegen Rückstoß und Schubsen';
+    case 'STATUS_IMMUNE':
+      return 'Immun gegen alle Statuseffekte (Verlangsamen, Einfrieren, Rückstoß)';
   }
 }

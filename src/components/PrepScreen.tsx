@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { TRAIT_INFO } from '../game/combat';
 import { ATTACHMENTS, ATTACHMENT_ORDER, DECK_SIZE, ENEMIES, describeAttachment, getDogDef } from '../game/config';
 import { bestCounterWeight, counterHints, deckCoverage, suggestDeck, uncoveredTraits } from '../game/deck';
+import { towerCoolingMultiplier } from '../game/economy';
 import { activeForm, activeForms, totalDogLevel, type Progress } from '../game/progress';
 import type { StageTheme } from '../data/stages';
 import type { AttachmentId, DogId, EnemyId, Trait } from '../game/types';
@@ -24,6 +25,8 @@ interface PrepScreenProps {
   startLabel: string;
   /** Ersetzt das Gegner-Radar, z. B. durch das Verteidigungs-Team in der Arena. */
   radar?: ReactNode;
+  /** Booster-Auswahl unter dem Hütten-Aufsatz; fehlt = keine Booster in diesem Modus. */
+  boosters?: ReactNode;
   /** Grund, warum der Kampf nicht starten darf (z. B. Saison-Regel); null = startklar. */
   blockedReason?: string | null;
   /** Hunde, die für diesen Kampf zugelassen sind; fehlt = alle. */
@@ -68,6 +71,7 @@ export function PrepScreen({
   info,
   startLabel,
   radar,
+  boosters,
   blockedReason = null,
   eligible = () => true,
   backLabel = 'Zur Karte',
@@ -85,16 +89,17 @@ export function PrepScreen({
   const suggestionDiffers = suggestion.join() !== progress.deck.join();
   const suggestionMissing = uncoveredTraits(suggestion, forms, traits);
   const deckCost = progress.deck.reduce((sum, id) => sum + getDogDef(id, forms[id]).cost, 0);
+  const cooling = towerCoolingMultiplier(progress.upgrades.towerCooling);
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col gap-4 p-4 text-stone-900">
+    <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col gap-3 p-3 pb-0 text-stone-900 sm:gap-4 sm:p-4 sm:pb-0">
       <header
-        className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border-4 border-stone-900 px-4 pb-3 pt-6 shadow-[0_5px_0_0_#1c1917]"
+        className="flex flex-wrap items-end justify-between gap-2 rounded-2xl border-4 border-stone-900 px-3 pb-3 pt-4 shadow-[0_5px_0_0_#1c1917] sm:gap-3 sm:px-4 sm:pt-6 short:pt-3"
         style={{ background: `linear-gradient(${theme.skyTop}, ${theme.skyBottom} 75%, ${theme.grass} 75%)` }}
       >
         <div>
           <div className="w-fit rounded bg-stone-900 px-2 py-0.5 text-xs font-black text-white">Kampfvorbereitung</div>
-          <h1 className="mt-1 text-3xl font-black leading-tight">{title}</h1>
+          <h1 className="mt-1 text-2xl font-black leading-tight sm:text-3xl short:text-2xl">{title}</h1>
           <p className="max-w-xl text-sm font-bold text-stone-800">{subtitle}</p>
         </div>
         <div className="rounded-xl border-2 border-stone-900 bg-white/90 px-3 py-1 text-sm font-black">{info}</div>
@@ -169,14 +174,14 @@ export function PrepScreen({
               : ' Unter deinen Hunden ist auch keiner dafür; Kapseln oder Stages bringen neue.'}
           </p>
         )}
-        <ol className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        <ol className="mt-2 grid grid-cols-3 gap-1.5 sm:grid-cols-5 sm:gap-2">
           {Array.from({ length: DECK_SIZE }, (_, index) => {
             const id = progress.deck[index];
             if (!id) {
               return (
                 <li
                   key={`empty-${index}`}
-                  className="flex min-h-36 items-center justify-center rounded-xl border-2 border-dashed border-stone-400 text-xs font-bold text-stone-400"
+                  className="flex min-h-28 items-center justify-center rounded-xl border-2 border-dashed border-stone-400 text-xs font-bold text-stone-400"
                 >
                   Slot {index + 1} frei
                 </li>
@@ -251,7 +256,7 @@ export function PrepScreen({
                     {attachment.name}
                   </span>
                   <span className="text-[11px] font-bold text-stone-600">
-                    Level {level} · lädt {attachment.chargeSeconds} s
+                    Level {level} · lädt {(attachment.chargeSeconds * cooling).toLocaleString('de-DE', { maximumFractionDigits: 1 })} s
                   </span>
                   <span className="text-[11px] font-semibold text-stone-700">{describeAttachment(id, level)}</span>
                   {selected && <span className="text-[11px] font-black text-amber-700">✓ ausgerüstet</span>}
@@ -261,6 +266,8 @@ export function PrepScreen({
           })}
         </ul>
       </section>
+
+      {boosters}
 
       {/* Alle eigenen Hunde */}
       <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
@@ -322,8 +329,9 @@ export function PrepScreen({
         </ul>
       </section>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
-        <BigButton variant="secondary" onClick={onBack}>
+      {/* Aktionsleiste klebt am unteren Rand, damit Start und Zurück ohne Scrollen erreichbar sind. */}
+      <div className="sticky bottom-0 z-20 -mx-3 flex flex-wrap items-center justify-between gap-2 border-t-2 border-stone-900/15 bg-amber-50/95 px-3 py-2 backdrop-blur sm:-mx-4 sm:gap-3 sm:px-4 sm:py-3 short:py-1.5">
+        <BigButton variant="secondary" onClick={onBack} className="short:px-4 short:py-1.5 short:text-base">
           {backLabel}
         </BigButton>
         <div className="flex flex-col items-end gap-1">
@@ -332,7 +340,7 @@ export function PrepScreen({
               {blockedReason}
             </p>
           )}
-          <BigButton onClick={onStart} disabled={blockedReason !== null}>
+          <BigButton onClick={onStart} disabled={blockedReason !== null} className="short:px-4 short:py-1.5 short:text-base">
             {startLabel}
           </BigButton>
         </div>
