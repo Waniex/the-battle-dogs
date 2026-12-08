@@ -3,6 +3,11 @@
 2D-Lane-Defense mit Hunden. React + TypeScript + Tailwind für Menü und HUD,
 eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedural.
 
+**Online spielen:** https://waniex.github.io/the-battle-dogs/ (mit Konto, Cloud-Save und globaler Bestenliste).
+Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHub Actions
+(`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
+`VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
+
 ## 3 Welten mit 15 Stages (v4.3)
 
 Die Kampagne steht in [src/data/stages.ts](src/data/stages.ts):
