@@ -1,0 +1,302 @@
+import { TRAIT_INFO } from '../game/combat';
+import { DECK_SIZE, ENEMIES, getDogDef } from '../game/config';
+import { bestCounterWeight, counterHints, deckCoverage, suggestDeck, uncoveredTraits } from '../game/deck';
+import { activeForm, activeForms, totalDogLevel, type Progress } from '../game/progress';
+import type { StageTheme } from '../data/stages';
+import type { DogId, EnemyId, Trait } from '../game/types';
+import { BigButton } from './GameScreen';
+import { UnitIcon } from './UnitIcon';
+
+interface PrepScreenProps {
+  progress: Progress;
+  /** z. B. „Stage 2 · Der Postweg" oder „Hundeschul-Dojo". */
+  title: string;
+  subtitle: string;
+  theme: StageTheme;
+  /** Attribute und Gegner laut Gegner-Radar. */
+  traits: Trait[];
+  /** Anteil jedes Attributs an den Gegnern; gewichtet die Deck-Empfehlung. */
+  importance: Partial<Record<Trait, number>>;
+  enemies: EnemyId[];
+  /** Belohnungs- oder Rekordzeile unter dem Titel. */
+  info: string;
+  startLabel: string;
+  onToggle: (id: DogId) => void;
+  onMove: (id: DogId, direction: -1 | 1) => void;
+  onSetDeck: (deck: DogId[]) => void;
+  onStart: () => void;
+  onBack: () => void;
+}
+
+/** „A", „A und B", „A, B und C". */
+function joinGerman(items: string[]): string {
+  return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} und ${items[items.length - 1]}`;
+}
+
+function TraitChip({ trait, dim = false, children }: { trait: Trait; dim?: boolean; children?: string }) {
+  return (
+    <span
+      className={`rounded border border-stone-900 px-1.5 text-[10px] font-black uppercase text-stone-900 ${
+        dim ? 'opacity-35' : ''
+      }`}
+      style={{ backgroundColor: TRAIT_INFO[trait].color }}
+    >
+      {TRAIT_INFO[trait].label}
+      {children && <span className="normal-case"> · {children}</span>}
+    </span>
+  );
+}
+
+/** Kampfvorbereitung: Gegner-Radar, Konter-Abdeckung und Deck-Builder vor jedem Kampf. */
+export function PrepScreen({
+  progress,
+  title,
+  subtitle,
+  theme,
+  traits,
+  importance,
+  enemies,
+  info,
+  startLabel,
+  onToggle,
+  onMove,
+  onSetDeck,
+  onStart,
+  onBack,
+}: PrepScreenProps) {
+  const forms = activeForms(progress);
+  const coverage = deckCoverage(progress.deck, forms, traits);
+  const missing = uncoveredTraits(progress.deck, forms, traits);
+  const suggestion = suggestDeck(progress.owned, forms, traits, importance);
+  const suggestionDiffers = suggestion.join() !== progress.deck.join();
+  const suggestionMissing = uncoveredTraits(suggestion, forms, traits);
+  const deckCost = progress.deck.reduce((sum, id) => sum + getDogDef(id, forms[id]).cost, 0);
+
+  return (
+    <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col gap-4 p-4 text-stone-900">
+      <header
+        className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border-4 border-stone-900 px-4 pb-3 pt-6 shadow-[0_5px_0_0_#1c1917]"
+        style={{ background: `linear-gradient(${theme.skyTop}, ${theme.skyBottom} 75%, ${theme.grass} 75%)` }}
+      >
+        <div>
+          <div className="w-fit rounded bg-stone-900 px-2 py-0.5 text-xs font-black text-white">Kampfvorbereitung</div>
+          <h1 className="mt-1 text-3xl font-black leading-tight">{title}</h1>
+          <p className="max-w-xl text-sm font-bold text-stone-800">{subtitle}</p>
+        </div>
+        <div className="rounded-xl border-2 border-stone-900 bg-white/90 px-3 py-1 text-sm font-black">{info}</div>
+      </header>
+
+      {/* Gegner-Radar mit Konter-Abdeckung */}
+      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+        <h2 className="text-lg font-black">Gegner-Radar</h2>
+        <div className="mt-1 flex flex-wrap items-end gap-x-3 gap-y-1">
+          {enemies.map((kind) => (
+            <span key={kind} title={ENEMIES[kind].name} className="flex w-16 flex-col items-center text-center leading-tight">
+              <UnitIcon kind={kind} className="h-10 w-auto" />
+              <span className="text-[10px] font-bold text-stone-600">{ENEMIES[kind].name}</span>
+            </span>
+          ))}
+        </div>
+        <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
+          {traits.map((trait) => {
+            const dogs = coverage[trait];
+            const ok = trait === 'NORMAL' || dogs.length > 0;
+            // Nur Statuseffekte oder Druckwellen-Immunität: hilft, besiegt das Attribut aber nicht allein.
+            const weak = trait !== 'NORMAL' && dogs.length > 0 && bestCounterWeight(progress.deck, forms, trait) < 2;
+            return (
+              <li
+                key={trait}
+                className={`flex flex-wrap items-center gap-1.5 rounded-lg border-2 px-2 py-1 text-xs font-bold ${
+                  weak ? 'border-amber-500 bg-amber-50' : ok ? 'border-emerald-600 bg-emerald-50' : 'border-red-500 bg-red-50'
+                }`}
+              >
+                <TraitChip trait={trait} />
+                {dogs.length > 0 ? (
+                  <span>
+                    {weak ? '◐' : '✓'} {dogs.map((id) => getDogDef(id, forms[id]).name).join(', ')}
+                    {weak && <span className="text-amber-700"> · nur Unterstützung</span>}
+                  </span>
+                ) : trait === 'NORMAL' ? (
+                  <span className="text-stone-600">✓ jeder Hund hilft</span>
+                ) : (
+                  <span className="text-red-700">⚠ kein Konter im Deck</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      {/* Deck */}
+      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-black">
+            Dein Deck{' '}
+            <span className="text-sm font-bold text-stone-600">
+              · {progress.deck.length} / {DECK_SIZE} · zusammen 🦴 {deckCost}
+            </span>
+          </h2>
+          {suggestionDiffers && (
+            <button
+              type="button"
+              onClick={() => onSetDeck(suggestion)}
+              className="rounded-xl border-2 border-stone-900 bg-sky-200 px-3 py-1 text-xs font-black shadow-[0_3px_0_0_#1c1917] transition hover:bg-sky-100 active:translate-y-0.5 active:shadow-none"
+              title={suggestion.map((id) => getDogDef(id, forms[id]).name).join(', ')}
+            >
+              💡 Empfohlenes Deck übernehmen
+            </button>
+          )}
+        </div>
+        {missing.length > 0 && (
+          <p className="mt-1 text-xs font-bold text-red-700">
+            Gegen {joinGerman(missing.map((trait) => TRAIT_INFO[trait].label))} hat dein Deck keinen Konter.
+            {suggestionMissing.length < missing.length
+              ? ' Die Empfehlung schließt diese Lücke.'
+              : ' Unter deinen Hunden ist auch keiner dafür; Kapseln oder Stages bringen neue.'}
+          </p>
+        )}
+        <ol className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+          {Array.from({ length: DECK_SIZE }, (_, index) => {
+            const id = progress.deck[index];
+            if (!id) {
+              return (
+                <li
+                  key={`empty-${index}`}
+                  className="flex min-h-36 items-center justify-center rounded-xl border-2 border-dashed border-stone-400 text-xs font-bold text-stone-400"
+                >
+                  Slot {index + 1} frei
+                </li>
+              );
+            }
+            const form = activeForm(progress, id);
+            const def = getDogDef(id, form);
+            return (
+              <li
+                key={id}
+                className="relative flex flex-col items-center rounded-xl border-2 border-stone-900 bg-lime-100 px-1 pb-1.5 pt-1"
+              >
+                <span className="absolute left-1 top-1 rounded bg-stone-900 px-1.5 text-[10px] font-black text-white">
+                  {index + 1}
+                </span>
+                <UnitIcon kind={id} evolved={form === 'evolved'} className="h-12 w-auto" />
+                <span className="text-center text-xs font-black leading-tight">{def.name}</span>
+                <span className="text-[10px] font-bold text-stone-600">
+                  Lv {totalDogLevel(progress, id)} · 🦴 {def.cost}
+                </span>
+                <div className="mt-1 flex gap-1">
+                  <SlotButton label="Nach vorn" disabled={index === 0} onClick={() => onMove(id, -1)}>
+                    ◀
+                  </SlotButton>
+                  <SlotButton
+                    label="Auf die Bank"
+                    disabled={progress.deck.length <= 1}
+                    onClick={() => onToggle(id)}
+                  >
+                    ✕
+                  </SlotButton>
+                  <SlotButton
+                    label="Nach hinten"
+                    disabled={index === progress.deck.length - 1}
+                    onClick={() => onMove(id, 1)}
+                  >
+                    ▶
+                  </SlotButton>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+
+      {/* Alle eigenen Hunde */}
+      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+        <h2 className="text-lg font-black">Zwinger</h2>
+        <p className="mb-2 text-xs font-semibold text-stone-600">
+          Antippen nimmt einen Hund ins Deck oder setzt ihn auf die Bank. Kräftige Abzeichen kontern Gegner dieser
+          Stage.
+        </p>
+        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {progress.owned.map((id) => {
+            const form = activeForm(progress, id);
+            const def = getDogDef(id, form);
+            const inDeck = progress.deck.includes(id);
+            const deckFull = progress.deck.length >= DECK_SIZE;
+            const disabled = inDeck ? progress.deck.length <= 1 : deckFull;
+            const hints = counterHints(def);
+            const useful = hints.some((hint) => traits.includes(hint.trait));
+            return (
+              <li key={id}>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onToggle(id)}
+                  className={`flex h-full w-full items-center gap-2 rounded-xl border-2 p-1.5 text-left transition ${
+                    inDeck
+                      ? 'border-stone-900 bg-lime-200 shadow-[0_3px_0_0_#1c1917]'
+                      : 'border-stone-400 bg-stone-50 hover:bg-white'
+                  } ${disabled && !inDeck ? 'cursor-not-allowed opacity-60' : ''} ${
+                    useful && !inDeck ? 'ring-2 ring-sky-400' : ''
+                  }`}
+                >
+                  <UnitIcon kind={id} evolved={form === 'evolved'} className="h-12 w-auto shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-black leading-tight">
+                      {def.name} <span className="font-bold text-stone-500">🦴 {def.cost}</span>
+                    </span>
+                    <span className="block text-xs font-semibold text-stone-600">{def.role}</span>
+                    <span className="mt-0.5 flex flex-wrap gap-1">
+                      {hints.length === 0 ? (
+                        <span className="text-[10px] font-bold text-stone-500">Allrounder ohne Konter</span>
+                      ) : (
+                        hints.map((hint) => (
+                          <TraitChip key={hint.trait} trait={hint.trait} dim={!traits.includes(hint.trait)}>
+                            {hint.how}
+                          </TraitChip>
+                        ))
+                      )}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-xs font-black">
+                    {inDeck ? `Slot ${progress.deck.indexOf(id) + 1}` : deckFull ? 'Deck voll' : '+ Deck'}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
+        <BigButton variant="secondary" onClick={onBack}>
+          Zur Karte
+        </BigButton>
+        <BigButton onClick={onStart}>{startLabel}</BigButton>
+      </div>
+    </main>
+  );
+}
+
+function SlotButton({
+  label,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  disabled: boolean;
+  onClick: () => void;
+  children: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="h-6 w-6 rounded-md border-2 border-stone-900 bg-white text-[10px] font-black hover:bg-stone-100 disabled:opacity-30"
+    >
+      {children}
+    </button>
+  );
+}
