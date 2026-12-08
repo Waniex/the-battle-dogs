@@ -308,6 +308,16 @@ export class SoundManager {
         this.tone('square', 2400, 600, 0.16, 0.018);
         this.tone('sine', 1800, 1200, 0.12, 0.02, 0.02);
         break;
+      case 'potion':
+        // Gluckernde Flasche, danach klirrendes Glas
+        this.tone('sine', 420, 760, 0.12, 0.03);
+        this.noise({ length: 0.1, volume: 0.025, filter: 'highpass', from: 5000, to: 3500, delay: 0.25 });
+        break;
+      case 'bomb':
+        // Pfeifender Fall und dumpfer Einschlag
+        this.tone('sine', 1600, 500, 0.3, 0.02);
+        this.noise({ length: 0.35, volume: 0.06, filter: 'lowpass', from: 600, to: 120, delay: 0.3 });
+        break;
       default:
         this.tone('sine', 1200, 1800, 0.09, 0.03);
     }

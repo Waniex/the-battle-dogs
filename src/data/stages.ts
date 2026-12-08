@@ -1,8 +1,8 @@
-import { ENEMIES } from '../game/config';
-import type { DogId, EnemyId, StageId, Trait, WorldNumber } from '../game/types';
+import { BOSS, DOGS, ENEMIES } from '../game/config';
+import type { DogId, DogTagKind, EnemyId, StageId, Trait, WorldNumber } from '../game/types';
 
 /**
- * Stage-Datenbank der Kampagne: 3 Welten mit je 5 Stages, die Welt-Schätze und ihre Boni.
+ * Stage-Datenbank der Kampagne: 6 Welten mit je 5 Stages, die Welt-Schätze und ihre Boni.
  * Reine Daten und Hilfsfunktionen ohne DOM-Zugriff.
  */
 
@@ -16,9 +16,45 @@ export interface StageTheme {
   dirt: string;
   dirtSpots: string;
   /** Silhouette im Mittelgrund der Parallaxe. */
-  skyline: 'trees' | 'city' | 'construction' | 'neon';
+  skyline: 'trees' | 'city' | 'construction' | 'neon' | 'lab' | 'volcano' | 'moon';
   /** Tageszeit: Sonne, tief stehende Abendsonne oder Mond mit Sternen. */
   time: 'day' | 'evening' | 'night';
+}
+
+/** Sonderregeln einer Stage; das Gegner-Radar zeigt sie an. */
+export type StageModifier = 'MAX_DEPLOY_10' | 'NO_UBER' | 'FAST_ENEMY_SPAWN';
+
+export const STAGE_MODIFIERS: Record<StageModifier, { icon: string; label: string; description: string }> = {
+  MAX_DEPLOY_10: { icon: '🔟', label: 'Max. 10 Hunde', description: 'Höchstens 10 eigene Hunde gleichzeitig auf dem Feld.' },
+  NO_UBER: { icon: '🚫', label: 'Keine Ultra-Seltenen', description: 'Ultra-seltene Hunde dürfen nicht losgeschickt werden.' },
+  FAST_ENEMY_SPAWN: { icon: '⏩', label: 'Turbo-Wellen', description: 'Gegnerwellen rücken doppelt so schnell an.' },
+};
+
+/** Höchstzahl eigener Hunde auf dem Feld unter MAX_DEPLOY_10. */
+export const MAX_DEPLOY_LIMIT = 10;
+
+/** Ob ein Hund unter den Stage-Regeln mitkämpfen darf (NO_UBER sperrt Ultra-Seltene). */
+export function isDogAllowedInStage(stage: ArenaDef, id: DogId): boolean {
+  return !(stage.modifiers?.includes('NO_UBER') && DOGS[id].rarity === 'ultra');
+}
+
+/** Warum das Deck in dieser Stage nicht antreten darf, oder null, wenn es passt. */
+export function stageDeckError(stage: ArenaDef, deck: ReadonlyArray<DogId>): string | null {
+  const blocked = deck.filter((id) => !isDogAllowedInStage(stage, id));
+  if (blocked.length === 0) return null;
+  const names = blocked.map((id) => DOGS[id].name).join(', ');
+  return `Stage-Regel „${STAGE_MODIFIERS.NO_UBER.label}": ${names} ${blocked.length === 1 ? 'darf' : 'dürfen'} hier nicht mitkämpfen.`;
+}
+
+/** Ein Boss, der erscheint, sobald die Gegner-Basis unter einen HP-Anteil fällt. */
+export interface BossTrigger {
+  /** Anteil der Basis-HP, z. B. 0,8 = erscheint, sobald die Basis unter 80 % fällt. */
+  below: number;
+  kind: EnemyId;
+  /** Eigener Name für Auftritts-Banner (z. B. „Dr. Meowenstein"); fehlt = Name des Gegners. */
+  title?: string;
+  /** Als Elite: größer gezeichnet, mit Krone, ELITE.statScale-mal so stark. */
+  elite?: boolean;
 }
 
 /** Alles, was die Engine über einen Kampfschauplatz wissen muss (Kampagnen-Stage oder Dojo). */
@@ -40,6 +76,11 @@ export interface ArenaDef {
   boss: EnemyId | null;
   /** Weitere Bosse, die zusammen mit dem Haupt-Boss erscheinen (Doppel-Boss). */
   extraBosses?: ReadonlyArray<EnemyId>;
+  /**
+   * Bosse mit eigenen Basis-HP-Schwellen (z. B. 80 %, 50 %, 20 %). Ist die Liste gesetzt,
+   * ersetzt sie `boss` und `extraBosses`; Bosse mit derselben Schwelle erscheinen gemeinsam.
+   */
+  bossTriggers?: ReadonlyArray<BossTrigger>;
   /** Multiplikator für HP und Schaden von Bossen. */
   bossScale: number;
   theme: StageTheme;
@@ -47,6 +88,8 @@ export interface ArenaDef {
   compose: (wave: number) => EnemyId[];
   /** Elite-Gegner (Mini-Bosse), die zusätzlich am Ende von Welle n anrücken. */
   composeElites?: (wave: number) => EnemyId[];
+  /** Sonderregeln der Stage. */
+  modifiers?: ReadonlyArray<StageModifier>;
 }
 
 export interface TreasureDef {
@@ -75,8 +118,12 @@ export interface StageDef extends ArenaDef {
 
 // ---------------------------------------------------------------- Welten und Welt-Boni
 
-/** Dauerhafter Bonus, den eine Welt mit allen 5 Schätzen gewährt. */
-export type WorldBonusKind = 'regen' | 'dogHp' | 'dogAtk';
+/**
+ * Dauerhafter Bonus, den eine Welt mit allen 5 Schätzen gewährt.
+ * 'treatCap' = Quantum-Napf (Max-Leckerlis und Start-Leckerlis), 'cooldown' = Phönix-Halsband (kürzere Hunde-Cooldowns),
+ * 'critStatus' = Kosmischer Sternenknochen (Krit-Schaden sowie Frost- und Bremsdauer).
+ */
+export type WorldBonusKind = 'regen' | 'dogHp' | 'dogAtk' | 'treatCap' | 'cooldown' | 'critStatus';
 
 export interface WorldDef {
   id: WorldNumber;
@@ -114,6 +161,30 @@ export const WORLDS: ReadonlyArray<WorldDef> = [
     bonusLabel: 'Hunde-Angriff',
     color: '#cc5de8',
   },
+  {
+    id: 4,
+    name: 'Cyber-Katzen-Labor',
+    subtitle: 'Neonröhren, Reagenzgläser und Klon-Tanks: Hier baut Dr. Meowenstein seine Robo-Armee.',
+    bonus: 'treatCap',
+    bonusLabel: 'Quantum-Napf',
+    color: '#22b8cf',
+  },
+  {
+    id: 5,
+    name: 'Vulkan & Geister-Schlucht',
+    subtitle: 'Lavaströme, Aschewolken und Zeppeline über dem Krater des Vulkan-Imperators.',
+    bonus: 'cooldown',
+    bonusLabel: 'Phönix-Halsband',
+    color: '#f76707',
+  },
+  {
+    id: 6,
+    name: 'Katzen-Mondstation',
+    subtitle: 'Schwerelos zwischen Sternen, die Erde am Horizont: der Thron des Galaktischen Sphinx-Gottes.',
+    bonus: 'critStatus',
+    bonusLabel: 'Kosmischer Sternenknochen',
+    color: '#5c7cfa',
+  },
 ];
 
 export function getWorld(id: WorldNumber): WorldDef {
@@ -132,8 +203,21 @@ export const TREASURE_QUALITIES: Record<TreasureQuality, { name: string; power: 
 /** Gesammelte Schätze je Stage (fehlt = noch nicht gefunden). */
 export type TreasureCollection = Partial<Record<StageId, TreasureQuality>>;
 
-/** Höchster Welt-Bonus: +15 %, wenn alle 5 Schätze der Welt in Gold vorliegen. */
+/** Höchster Welt-Bonus der Welten 1 bis 3: +15 %, wenn alle 5 Schätze der Welt in Gold vorliegen. */
 export const WORLD_BONUS_MAX = 0.15;
+/** Höchstwerte der Endgame-Welt-Boni (alle 5 Schätze in Gold). */
+export const ENDGAME_BONUS_MAX = {
+  /** Welt 4, Quantum-Napf: Lagergröße des Fressnapfs. */
+  treatCap: 0.2,
+  /** Welt 4, Quantum-Napf: zusätzliche Leckerlis zu Kampfbeginn. */
+  startTreats: 300,
+  /** Welt 5, Phönix-Halsband: kürzere Spawn-Cooldowns aller Hunde. */
+  cooldown: 0.15,
+  /** Welt 6, Kosmischer Sternenknochen: mehr Krit-Schaden. */
+  critDamage: 0.25,
+  /** Welt 6, Kosmischer Sternenknochen: längeres Einfrieren und Verlangsamen durch Hunde und Aufsätze. */
+  statusDuration: 0.25,
+} as const;
 /** Chance, nach einem Sieg einen Schatz zu finden; der erste Sieg einer Stage findet immer einen. */
 export const TREASURE_FIND_CHANCE = 0.5;
 /** Gewichte der Qualitätsstufen beim Fund: Bronze häufig, Gold selten. */
@@ -169,10 +253,10 @@ export function treasuresFound(treasures: TreasureCollection, world: WorldNumber
 }
 
 /**
- * Welt-Bonus als Anteil (0 bis 0,15): erst aktiv, wenn alle 5 Schätze der Welt gefunden sind,
- * dann WORLD_BONUS_MAX mal die durchschnittliche Kraft der Schätze (Bronze 33 %, Silber 66 %, Gold 100 %).
+ * Stärke des Welt-Bonus von 0 bis 1: erst aktiv, wenn alle 5 Schätze der Welt gefunden sind,
+ * dann die durchschnittliche Kraft der Schätze (Bronze 33 %, Silber 66 %, Gold 100 %).
  */
-export function worldBonusValue(treasures: TreasureCollection, world: WorldNumber): number {
+export function worldBonusPower(treasures: TreasureCollection, world: WorldNumber): number {
   const stages = worldStages(world);
   let power = 0;
   for (const stage of stages) {
@@ -180,22 +264,121 @@ export function worldBonusValue(treasures: TreasureCollection, world: WorldNumbe
     if (quality === undefined) return 0;
     power += TREASURE_QUALITIES[quality].power;
   }
-  return stages.length === 0 ? 0 : (WORLD_BONUS_MAX * power) / stages.length;
+  return stages.length === 0 ? 0 : power / stages.length;
 }
 
-/** Multiplikatoren aller Welt-Boni für einen Kampf (1 = kein Bonus). */
+function percent(value: number): string {
+  return `${(value * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 })} %`;
+}
+
+/** Text eines Welt-Bonus bei der gegebenen Stärke (1 = alle Schätze in Gold). */
+export function describeWorldBonus(world: WorldDef, power: number): string {
+  switch (world.bonus) {
+    case 'regen':
+    case 'dogHp':
+    case 'dogAtk':
+      return `+${percent(WORLD_BONUS_MAX * power)} ${world.bonusLabel}`;
+    case 'treatCap':
+      return `${world.bonusLabel}: +${percent(ENDGAME_BONUS_MAX.treatCap * power)} Max-Leckerlis, +${Math.round(ENDGAME_BONUS_MAX.startTreats * power)} Start-Leckerlis`;
+    case 'cooldown':
+      return `${world.bonusLabel}: −${percent(ENDGAME_BONUS_MAX.cooldown * power)} Hunde-Cooldown`;
+    case 'critStatus':
+      return `${world.bonusLabel}: +${percent(ENDGAME_BONUS_MAX.critDamage * power)} Krit-Schaden, +${percent(ENDGAME_BONUS_MAX.statusDuration * power)} Frost- & Bremsdauer`;
+  }
+}
+
+/** Alle Welt-Boni für einen Kampf. Multiplikatoren sind 1 ohne Bonus, startTreats ist ein Zuschlag. */
 export interface WorldBonuses {
   regen: number;
   dogHp: number;
   dogAtk: number;
+  /** Multiplikator für das Leckerli-Lager des Fressnapfs. */
+  treatCap: number;
+  /** Zusätzliche Leckerlis zu Kampfbeginn. */
+  startTreats: number;
+  /** Multiplikator für die Spawn-Cooldowns der Hunde (kleiner = schneller). */
+  cooldown: number;
+  /** Multiplikator für den Krit-Faktor der Hunde. */
+  critDamage: number;
+  /** Multiplikator für Einfrier- und Bremsdauer, die Hunde und Aufsätze verursachen. */
+  statusDuration: number;
 }
 
-export const NO_WORLD_BONUSES: WorldBonuses = { regen: 1, dogHp: 1, dogAtk: 1 };
+export const NO_WORLD_BONUSES: WorldBonuses = {
+  regen: 1,
+  dogHp: 1,
+  dogAtk: 1,
+  treatCap: 1,
+  startTreats: 0,
+  cooldown: 1,
+  critDamage: 1,
+  statusDuration: 1,
+};
 
 export function computeWorldBonuses(treasures: TreasureCollection): WorldBonuses {
   const bonuses: WorldBonuses = { ...NO_WORLD_BONUSES };
-  for (const world of WORLDS) bonuses[world.bonus] += worldBonusValue(treasures, world.id);
+  for (const world of WORLDS) {
+    const power = worldBonusPower(treasures, world.id);
+    if (power <= 0) continue;
+    switch (world.bonus) {
+      case 'regen':
+      case 'dogHp':
+      case 'dogAtk':
+        bonuses[world.bonus] += WORLD_BONUS_MAX * power;
+        break;
+      case 'treatCap':
+        bonuses.treatCap += ENDGAME_BONUS_MAX.treatCap * power;
+        bonuses.startTreats += Math.round(ENDGAME_BONUS_MAX.startTreats * power);
+        break;
+      case 'cooldown':
+        bonuses.cooldown -= ENDGAME_BONUS_MAX.cooldown * power;
+        break;
+      case 'critStatus':
+        bonuses.critDamage += ENDGAME_BONUS_MAX.critDamage * power;
+        bonuses.statusDuration += ENDGAME_BONUS_MAX.statusDuration * power;
+        break;
+    }
+  }
   return bonuses;
+}
+
+// ---------------------------------------------------------------- Sterne-Schwierigkeit
+
+/** Schwierigkeitsstufe einer Welt: 1★ normal, 2★ und 3★ mit stärkeren Gegnern und Extra-Belohnungen. */
+export type StarLevel = 1 | 2 | 3;
+
+export const STAR_LEVELS: ReadonlyArray<StarLevel> = [1, 2, 3];
+
+export interface StarLevelDef {
+  /** Multiplikator für HP und Angriff aller Gegner, Bosse eingeschlossen. */
+  enemyMultiplier: number;
+  /** Zusätzliche Goldene Knochen beim ersten Sieg einer Stage auf dieser Stufe. */
+  firstClearBones: number;
+  /** Hundemarken beim ersten Sieg einer Stage auf dieser Stufe. */
+  firstClearTags: Partial<Record<DogTagKind, number>>;
+  /** Kennfarbe für Umschalter und Stage-Knoten. */
+  color: string;
+}
+
+export const STAR_LEVEL_INFO: Record<StarLevel, StarLevelDef> = {
+  1: { enemyMultiplier: 1, firstClearBones: 0, firstClearTags: {}, color: '#ffffff' },
+  2: { enemyMultiplier: 1.5, firstClearBones: 150, firstClearTags: { silver: 2, gold: 1 }, color: '#ffd43b' },
+  3: { enemyMultiplier: 2.2, firstClearBones: 300, firstClearTags: { rainbow: 1 }, color: '#e599f7' },
+};
+
+/** „★★☆"-Darstellung einer Stufe. */
+export function starLabel(star: StarLevel): string {
+  return '★'.repeat(star) + '☆'.repeat(3 - star);
+}
+
+/**
+ * Stage in der gewählten Sterne-Stufe: Gegner, Elite-Gegner, gerufene Verstärkung und Bosse
+ * bekommen den Multiplikator der Stufe auf HP und Angriff. Für 1★ kommt die Stage unverändert zurück.
+ */
+export function starStage(stage: StageDef, star: StarLevel): StageDef {
+  const multiplier = STAR_LEVEL_INFO[star].enemyMultiplier;
+  if (multiplier === 1) return stage;
+  return { ...stage, enemyScale: stage.enemyScale * multiplier, bossScale: stage.bossScale * multiplier };
 }
 
 // ---------------------------------------------------------------- Wellen-Baukasten
@@ -204,7 +387,9 @@ export function computeWorldBonuses(treasures: TreasureCollection): WorldBonuses
 const SPAWN_ORDER: ReadonlyArray<EnemyId> = [
   'wollmaus',
   'strassenkater',
+  'cyberkater',
   'ninjakater',
+  'samurailuchs',
   'taube',
   'laserdrohne',
   'saugroboter',
@@ -268,7 +453,43 @@ export const NIGHT: StageTheme = {
   time: 'night',
 };
 
-// ---------------------------------------------------------------- Die 15 Stages
+/** Welt 4: kaltes Neonlicht im Labor. */
+export const LAB: StageTheme = {
+  skyTop: '#04141f',
+  skyBottom: '#0b7285',
+  hills: '#0c3b4a',
+  grass: '#15aabf',
+  dirt: '#3d4b55',
+  dirtSpots: '#2c3840',
+  skyline: 'lab',
+  time: 'night',
+};
+
+/** Welt 5: glühender Himmel über Lava und Asche. */
+export const LAVA: StageTheme = {
+  skyTop: '#2b0a0a',
+  skyBottom: '#f76707',
+  hills: '#5c1a0b',
+  grass: '#495057',
+  dirt: '#3b2a26',
+  dirtSpots: '#e8590c',
+  skyline: 'volcano',
+  time: 'evening',
+};
+
+/** Welt 6: schwarzer Weltraum über grauem Mondstaub. */
+export const SPACE: StageTheme = {
+  skyTop: '#000000',
+  skyBottom: '#1b1f3b',
+  hills: '#343a40',
+  grass: '#868e96',
+  dirt: '#495057',
+  dirtSpots: '#373c42',
+  skyline: 'moon',
+  time: 'night',
+};
+
+// ---------------------------------------------------------------- Die 30 Stages
 
 export const STAGES: ReadonlyArray<StageDef> = [
   // ======================================================== Welt 1: Vorstadt & Stadtpark
@@ -692,6 +913,457 @@ export const STAGES: ReadonlyArray<StageDef> = [
         blechtonne: every(wave, 5, 5),
       }),
   },
+
+  // ======================================================== Welt 4: Cyber-Katzen-Labor
+  {
+    id: 'w4-1',
+    world: 4,
+    number: 1,
+    name: 'Testgelände Alpha',
+    subtitle: 'Die ersten Cyber-Kater drehen ihre Testrunden, Saugroboter räumen hinterher auf. Nur Krits knacken den Stahl.',
+    difficulty: 5,
+    enemyBaseName: 'Prüfstand-Sauger',
+    enemyBaseHp: 14000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.2,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossScale: 1,
+    xpReward: 2800,
+    boneReward: 480,
+    treasure: { name: 'Prototyp-Chip', icon: '💾', description: 'Beschriftet mit „CK-01". Noch warm.' },
+    theme: LAB,
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        cyberkater: grow(wave, 1, 4, 4),
+        saugroboter: wave % 2 === 1 ? grow(wave, 1, 6, 2) : 0,
+      }),
+  },
+  {
+    id: 'w4-2',
+    world: 4,
+    number: 2,
+    name: 'Säure-Becken',
+    subtitle: 'Über den brodelnden Becken kreisen Tauben. Bei halber Basis-HP wirft der Alchemisten-Perser seine Flaschen.',
+    difficulty: 5,
+    enemyBaseName: 'Säuretank-Sauger',
+    enemyBaseHp: 15000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.3,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossTriggers: [{ below: 0.5, kind: 'alchemist' }],
+    bossScale: 1.6,
+    xpReward: 3000,
+    boneReward: 500,
+    treasure: { name: 'Säure-Phiole', icon: '🧪', description: 'Grün, blubbernd und streng verschlossen.' },
+    theme: { ...LAB, skyBottom: '#2b8a3e', grass: '#40c057' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        taube: grow(wave, 1, 4, 4),
+        brieftraeger: every(wave, 3, 3),
+        strassenkater: every(wave, 2, 2),
+      }),
+  },
+  {
+    id: 'w4-3',
+    world: 4,
+    number: 3,
+    name: 'Firewall-Brecher',
+    subtitle: 'Die Firewall lässt nur 10 Hunde gleichzeitig durch. Cyber-Kater stürmen vor, Briefträger bombardieren mit Datenpaketen.',
+    difficulty: 5,
+    enemyBaseName: 'Firewall-Sauger',
+    enemyBaseHp: 15500,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.1,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossScale: 1,
+    xpReward: 3200,
+    boneReward: 520,
+    treasure: { name: 'Firewall-Schlüssel', icon: '🔑', description: 'Passwort: Wuff123. Sehr sicher.' },
+    theme: { ...LAB, skyBottom: '#5f3dc4', hills: '#2b1d5c' },
+    modifiers: ['MAX_DEPLOY_10'],
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 1, 3, 3),
+        cyberkater: grow(wave, 1, 4, 4),
+        brieftraeger: wave >= 2 && wave % 2 === 0 ? grow(wave, 1, 6, 3) : 0,
+      }),
+  },
+  {
+    id: 'w4-4',
+    world: 4,
+    number: 4,
+    name: 'Klon-Kammer',
+    subtitle: 'Aus den Klon-Tanks steigen Ninja-Kater in Serie, dazwischen Samurai-Luchse, die keinen Schritt zurückweichen.',
+    difficulty: 5,
+    enemyBaseName: 'Klontank-Sauger',
+    enemyBaseHp: 16000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossScale: 1,
+    xpReward: 3400,
+    boneReward: 540,
+    treasure: { name: 'Klon-Reagenzglas', icon: '🧬', description: 'Darin schwimmt ein winziges Schnurrhaar.' },
+    theme: { ...LAB, skyBottom: '#1971c2', grass: '#22b8cf' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 1, 3, 3),
+        ninjakater: grow(wave, 2, 3, 5),
+        samurailuchs: wave % 2 === 0 ? grow(wave, 1, 6, 2) : 0,
+      }),
+  },
+  {
+    id: 'w4-5',
+    world: 4,
+    number: 5,
+    name: 'Dr. Meowenstein & Cyber-Kater-Alpha',
+    subtitle: 'Doppel-Boss im Hauptlabor: Dr. Meowenstein erscheint bei 70 % Basis-HP, sein Meisterwerk Cyber-Kater-Alpha bei 40 %.',
+    difficulty: 5,
+    enemyBaseName: 'Hauptlabor-Sauger',
+    enemyBaseHp: 18000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossTriggers: [
+      { below: 0.7, kind: 'alchemist', title: 'Dr. Meowenstein' },
+      { below: 0.4, kind: 'cyberkater', title: 'Cyber-Kater-Alpha', elite: true },
+    ],
+    bossScale: 1.7,
+    xpReward: 3800,
+    boneReward: 600,
+    treasure: { name: 'Quantum-Napf', icon: '🥣', description: 'Fasst mehr, als hineinpasst. Physiker sind ratlos.' },
+    theme: { ...LAB, skyTop: '#000b14', skyBottom: '#0c8599' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        cyberkater: grow(wave, 1, 4, 3),
+        taube: every(wave, 2, 2),
+        saugroboter: every(wave, 3, 2, 2),
+      }),
+  },
+
+  // ======================================================== Welt 5: Vulkan & Geister-Schlucht
+  {
+    id: 'w5-1',
+    world: 5,
+    number: 1,
+    name: 'Aschepfad',
+    subtitle: 'Auf dem Pfad durch die Asche marschieren Samurai-Luchse, umschwirrt von Wollmaus-Horden.',
+    difficulty: 5,
+    enemyBaseName: 'Asche-Sauger',
+    enemyBaseHp: 18000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.45,
+    enemyScale: 3.4,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossScale: 1,
+    xpReward: 4200,
+    boneReward: 620,
+    treasure: { name: 'Lava-Kiesel', icon: '🪨', description: 'Glüht noch ein bisschen. Nicht ablecken!' },
+    theme: LAVA,
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 3, 2, 7),
+        samurailuchs: grow(wave, 1, 5, 3),
+      }),
+  },
+  {
+    id: 'w5-2',
+    world: 5,
+    number: 2,
+    name: 'Luftangriff über dem Krater',
+    subtitle: 'Laserdrohnen sichern den Luftraum. Bei halber Basis-HP schwebt der Katzen-Zeppelin heran und lässt Bomben regnen.',
+    difficulty: 5,
+    enemyBaseName: 'Krater-Sauger',
+    enemyBaseHp: 19000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.5,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossTriggers: [{ below: 0.5, kind: 'zeppelin' }],
+    bossScale: 2,
+    xpReward: 4500,
+    boneReward: 650,
+    treasure: { name: 'Zeppelin-Wimpel', icon: '🎏', description: 'Flatterte am Heck, bis ihn ein Windhund schnappte.' },
+    theme: { ...LAVA, skyBottom: '#d9480f', hills: '#7d2a10' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        laserdrohne: grow(wave, 1, 4, 4),
+        taube: every(wave, 3, 3),
+      }),
+  },
+  {
+    id: 'w5-3',
+    world: 5,
+    number: 3,
+    name: 'Engpass der Verzweiflung',
+    subtitle: 'Die Schlucht ist eng: höchstens 10 Hunde gleichzeitig, und Ultra-Seltene bleiben draußen. Nur das Basis-Rudel zählt.',
+    difficulty: 5,
+    enemyBaseName: 'Schlucht-Sauger',
+    enemyBaseHp: 19500,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.3,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossScale: 1,
+    xpReward: 4800,
+    boneReward: 680,
+    treasure: { name: 'Rostige Kette', icon: '⛓️', description: 'Hielt einst das Tor der Geister-Schlucht.' },
+    theme: { ...LAVA, skyTop: '#1a0f1f', skyBottom: '#862e9c', hills: '#3b1d3f' },
+    modifiers: ['MAX_DEPLOY_10', 'NO_UBER'],
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        strassenkater: grow(wave, 1, 4, 3),
+        ninjakater: wave % 2 === 0 ? grow(wave, 1, 5, 3) : 0,
+        samurailuchs: every(wave, 3, 2, 2),
+        blechtonne: every(wave, 4, 4),
+        brieftraeger: every(wave, 3, 3),
+      }),
+  },
+  {
+    id: 'w5-4',
+    world: 5,
+    number: 4,
+    name: 'Feuersturm',
+    subtitle: 'Blech-Mülltonnen glühen in der Hitze, Samurai-Luchse rücken vor. Bei halber Basis-HP mischt der Alchemisten-Perser mit.',
+    difficulty: 5,
+    enemyBaseName: 'Glutofen-Sauger',
+    enemyBaseHp: 20000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.1,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossTriggers: [{ below: 0.5, kind: 'alchemist' }],
+    bossScale: 1.8,
+    xpReward: 5100,
+    boneReward: 710,
+    treasure: { name: 'Feuer-Feder', icon: '🔥', description: 'Brennt, ohne zu verbrennen.' },
+    theme: { ...LAVA, skyBottom: '#e03131', dirtSpots: '#f03e3e' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        samurailuchs: wave % 2 === 1 ? grow(wave, 1, 6, 2) : 0,
+        blechtonne: every(wave, 4, 4),
+        cyberkater: every(wave, 4, 2, 2),
+      }),
+  },
+  {
+    id: 'w5-5',
+    world: 5,
+    number: 5,
+    name: 'Vulkan-Imperator & Doppel-Zeppelin',
+    subtitle: 'Am Kraterrand thront der Vulkan-Imperator (80 % Basis-HP). Bei 50 % greifen zwei Zeppeline gleichzeitig aus der Luft an.',
+    difficulty: 5,
+    enemyBaseName: 'Vulkan-Sauger Inferno',
+    enemyBaseHp: 22000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.4,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossTriggers: [
+      { below: 0.8, kind: 'imperator', title: 'Vulkan-Imperator' },
+      { below: 0.5, kind: 'zeppelin' },
+      { below: 0.5, kind: 'zeppelin' },
+    ],
+    bossScale: 2.2,
+    xpReward: 5600,
+    boneReward: 760,
+    treasure: { name: 'Phönix-Halsband', icon: '📿', description: 'Wer es trägt, steht schneller wieder auf.' },
+    theme: { ...LAVA, skyTop: '#1f0505', skyBottom: '#ff922b', hills: '#6b1f0b' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        ninjakater: wave % 2 === 1 ? grow(wave, 1, 6, 3) : 0,
+        samurailuchs: every(wave, 3, 3),
+        laserdrohne: wave % 2 === 0 ? grow(wave, 1, 6, 2) : 0,
+      }),
+  },
+
+  // ======================================================== Welt 6: Katzen-Mondstation
+  {
+    id: 'w6-1',
+    world: 6,
+    number: 1,
+    name: 'Schwerelosigkeit',
+    subtitle: 'Ohne Schwerkraft kommen nur Flieger und Gepanzerte voran. Bei 20 % Basis-HP dockt ein Zeppelin an.',
+    difficulty: 5,
+    enemyBaseName: 'Andock-Sauger',
+    enemyBaseHp: 22000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 2.9,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossTriggers: [{ below: 0.2, kind: 'zeppelin' }],
+    bossScale: 2,
+    xpReward: 6000,
+    boneReward: 800,
+    treasure: { name: 'Mondgestein', icon: '🌑', description: 'Riecht entfernt nach Käse.' },
+    theme: SPACE,
+    compose: (wave) =>
+      buildWave({
+        cyberkater: grow(wave, 1, 4, 3),
+        taube: grow(wave, 1, 4, 3),
+        laserdrohne: grow(wave, 1, 5, 3),
+        saugroboter: wave % 2 === 0 ? 1 : 0,
+        blechtonne: every(wave, 4, 4),
+      }),
+  },
+  {
+    id: 'w6-2',
+    world: 6,
+    number: 2,
+    name: 'Reaktorkern',
+    subtitle: 'Der Reaktor läuft heiß: Die Wellen kommen doppelt so schnell, und Cyber-Kater strömen ohne Pause heraus.',
+    difficulty: 5,
+    enemyBaseName: 'Reaktor-Sauger',
+    enemyBaseHp: 23000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3,
+    scalingPerWave: 0.03,
+    boss: null,
+    bossScale: 1,
+    xpReward: 6400,
+    boneReward: 840,
+    treasure: { name: 'Reaktor-Stab', icon: '⚛️', description: 'Leuchtet im Dunkeln. Und im Hellen.' },
+    theme: { ...SPACE, skyBottom: '#2b8a3e', dirtSpots: '#37b24d' },
+    modifiers: ['FAST_ENEMY_SPAWN'],
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 1, 4, 3),
+        cyberkater: grow(wave, 1, 3, 5),
+      }),
+  },
+  {
+    id: 'w6-3',
+    world: 6,
+    number: 3,
+    name: 'Sternen-Garde',
+    subtitle: 'Alle bisherigen Welt-Bosse treten nacheinander an: bei 80, 65, 50, 35 und 20 % Basis-HP.',
+    difficulty: 5,
+    enemyBaseName: 'Garde-Sauger',
+    enemyBaseHp: 26000,
+    firstWaveAt: 2,
+    waveInterval: 14,
+    spawnGap: 0.55,
+    enemyScale: 3.2,
+    scalingPerWave: 0.04,
+    boss: null,
+    bossTriggers: [
+      { below: 0.8, kind: 'oberkater' },
+      { below: 0.65, kind: 'drspritze' },
+      { below: 0.5, kind: 'imperator' },
+      { below: 0.35, kind: 'alchemist' },
+      { below: 0.2, kind: 'zeppelin' },
+    ],
+    bossScale: 2,
+    xpReward: 6900,
+    boneReward: 880,
+    treasure: { name: 'Garde-Stern', icon: '⭐', description: 'Das Abzeichen der kaiserlichen Sternen-Garde.' },
+    theme: { ...SPACE, skyBottom: '#3b2a6e' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        strassenkater: wave % 2 === 1 ? grow(wave, 1, 5, 3) : 0,
+        ninjakater: wave % 2 === 0 ? grow(wave, 1, 6, 2) : 0,
+        brieftraeger: every(wave, 4, 4),
+      }),
+  },
+  {
+    id: 'w6-4',
+    world: 6,
+    number: 4,
+    name: 'Orbit-Festung',
+    subtitle: 'Nur 10 Hunde passen durch die Luftschleuse. Jede zweite Welle endet mit einem Elite-Gegner.',
+    difficulty: 5,
+    enemyBaseName: 'Orbital-Sauger',
+    enemyBaseHp: 25000,
+    firstWaveAt: 2,
+    waveInterval: 14,
+    spawnGap: 0.55,
+    enemyScale: 3,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossScale: 1,
+    xpReward: 7400,
+    boneReward: 930,
+    treasure: { name: 'Orbit-Antenne', icon: '📡', description: 'Empfängt drei Katzen-Sender und einen Wetterbericht.' },
+    theme: { ...SPACE, skyBottom: '#1864ab', hills: '#495057' },
+    modifiers: ['MAX_DEPLOY_10'],
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        cyberkater: wave % 2 === 1 ? grow(wave, 1, 6, 2) : 0,
+        laserdrohne: wave % 2 === 0 ? grow(wave, 1, 6, 2) : 0,
+      }),
+    // Jede zweite Welle schließt ein Elite-Gegner ab, reihum Luchs, Cyber-Kater, Panzer, Flieger und Ninja.
+    composeElites: (wave) => {
+      if (wave % 2 !== 0) return [];
+      const elites: EnemyId[] = ['samurailuchs', 'cyberkater', 'blechtonne', 'laserdrohne', 'ninjakater'];
+      return [elites[(wave / 2 - 1) % elites.length]];
+    },
+  },
+  {
+    id: 'w6-5',
+    world: 6,
+    number: 5,
+    name: 'Thron des Galaktischen Sphinx-Gottes',
+    subtitle: 'Das Finale: Der Sphinx-Gott erscheint bei 80 % Basis-HP, schickt alle 8 s Druckwellen und ruft bei 66 % und 33 % seiner HP Verstärkung.',
+    difficulty: 5,
+    enemyBaseName: 'Sternenthron-Sauger',
+    enemyBaseHp: 28000,
+    firstWaveAt: 2,
+    waveInterval: 13,
+    spawnGap: 0.5,
+    enemyScale: 3.2,
+    scalingPerWave: 0.045,
+    boss: null,
+    bossTriggers: [{ below: 0.8, kind: 'sphinxgott' }],
+    bossScale: 2.2,
+    xpReward: 8000,
+    boneReward: 1000,
+    treasure: { name: 'Kosmischer Sternenknochen', icon: '🌟', description: 'Aus dem Herzen eines Sterns geschnitzt.' },
+    theme: { ...SPACE, skyTop: '#05001a', skyBottom: '#5f3dc4', hills: '#2b2a4c' },
+    compose: (wave) =>
+      buildWave({
+        wollmaus: grow(wave, 2, 3, 4),
+        cyberkater: wave % 2 === 1 ? grow(wave, 1, 6, 2) : 0,
+        samurailuchs: every(wave, 3, 3),
+        laserdrohne: wave % 2 === 0 ? grow(wave, 1, 6, 2) : 0,
+      }),
+  },
 ];
 
 /** Alle gültigen Stage-IDs in Spielreihenfolge. */
@@ -721,9 +1393,34 @@ export const LEGACY_STAGE_MAP: Readonly<Record<string, ReadonlyArray<StageId>>> 
 /** So viele Wellen wertet das Gegner-Radar aus. */
 const RADAR_WAVES = 24;
 
-/** Alle Bosse einer Stage: Haupt-Boss und Begleiter. */
-export function stageBosses(stage: ArenaDef): EnemyId[] {
+/**
+ * Alle Boss-Auftritte einer Stage, nach Schwelle absteigend sortiert. Stages ohne eigene Trigger
+ * schicken Haupt-Boss und Begleiter gemeinsam bei BOSS.triggerHpRatio (70 %).
+ */
+export function stageBossTriggers(stage: ArenaDef): BossTrigger[] {
+  const triggers: BossTrigger[] = stage.bossTriggers
+    ? [...stage.bossTriggers]
+    : stageLegacyBosses(stage).map((kind) => ({ below: BOSS.triggerHpRatio, kind }));
+  return triggers.sort((a, b) => b.below - a.below);
+}
+
+function stageLegacyBosses(stage: ArenaDef): EnemyId[] {
   return stage.boss ? [stage.boss, ...(stage.extraBosses ?? [])] : [];
+}
+
+/** Alle Bosse einer Stage (jede Art einmal) in der Reihenfolge ihres Auftritts. */
+export function stageBosses(stage: ArenaDef): EnemyId[] {
+  const kinds: EnemyId[] = [];
+  for (const trigger of stageBossTriggers(stage)) if (!kinds.includes(trigger.kind)) kinds.push(trigger.kind);
+  return kinds;
+}
+
+/** Gegner, die ein Boss im Kampf herbeiruft: regelmäßig (summon) und bei HP-Schwellen (phaseSummons). */
+export function bossReinforcements(kind: EnemyId): EnemyId[] {
+  const def = ENEMIES[kind];
+  const kinds: EnemyId[] = def.summon ? [def.summon.kind] : [];
+  for (const phase of def.phaseSummons ?? []) for (const called of phase.kinds) if (!kinds.includes(called)) kinds.push(called);
+  return kinds;
 }
 
 /** Alle Gegner von Welle n einschließlich der Elite-Gegner. */
@@ -741,8 +1438,7 @@ export function stageEnemies(stage: ArenaDef): EnemyId[] {
   for (const boss of stageBosses(stage)) {
     add(boss);
     // Gerufene Verstärkung gehört ebenfalls aufs Radar.
-    const summon = ENEMIES[boss].summon;
-    if (summon) add(summon.kind);
+    bossReinforcements(boss).forEach(add);
   }
   return seen;
 }
@@ -775,6 +1471,7 @@ export function stageTraitShare(stage: ArenaDef): Partial<Record<Trait, number>>
     count(boss, bossWeight);
     const summon = ENEMIES[boss].summon;
     if (summon) count(summon.kind, summon.count * 3);
+    for (const phase of ENEMIES[boss].phaseSummons ?? []) for (const called of phase.kinds) count(called, 2);
   }
   const share: Partial<Record<Trait, number>> = {};
   if (total === 0) return share;

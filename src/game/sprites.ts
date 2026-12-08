@@ -2153,6 +2153,679 @@ function drawGoldParticles(ctx: Ctx, height: number, time: number): void {
   ctx.restore();
 }
 
+/** Cyber-Kater: geduckte Roboter-Katze aus gebürstetem Stahl mit Visier-Auge, Antennen-Ohren und LED-Kabelschwanz. */
+function drawCyberkater(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 30) * 9 : 0;
+  const tail = Math.sin(pose.time * 8) * 4;
+  const steel = '#ced4da';
+  const dark = '#868e96';
+  const neon = '#3bc9db';
+
+  // Cyan-Tempo-Streifen beim Sprinten
+  if (pose.moving) {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(59, 201, 219, 0.6)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      const offset = (pose.time * 300 + i * 13) % 18;
+      ctx.beginPath();
+      ctx.moveTo(-30 - offset, -14 - i * 8);
+      ctx.lineTo(-46 - offset, -14 - i * 8);
+      ctx.stroke();
+    }
+  }
+  leg(ctx, -13, -17, -swing, 4, dark);
+  leg(ctx, 11, -17, swing, 4, dark);
+  // Kabelschwanz mit leuchtender Spitze
+  curve(ctx, [-18, -24, -32, -26, -34 + tail, -42], 3, '#495057');
+  glowing(ctx, neon, 10, () => dot(ctx, -34 + tail, -43, 3, neon));
+  // Rumpf mit Panzerplatten und Lüftungsschlitzen
+  ctx.beginPath();
+  ctx.roundRect(-20, -32, 38, 16, 7);
+  ctx.fillStyle = steel;
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = dark;
+  ctx.beginPath();
+  ctx.moveTo(-6, -32);
+  ctx.lineTo(-6, -16);
+  ctx.moveTo(6, -32);
+  ctx.lineTo(6, -16);
+  for (const y of [-27, -24, -21]) {
+    ctx.moveTo(-16, y);
+    ctx.lineTo(-10, y);
+  }
+  ctx.stroke();
+  // Leuchtstreifen an der Flanke
+  glowing(ctx, neon, 6, () => {
+    ctx.fillStyle = neon;
+    ctx.fillRect(-2, -28, 6, 2.5);
+  });
+  leg(ctx, -16, -17, swing, 4, steel);
+  leg(ctx, 8, -17, -swing, 4, steel);
+  // Kopf mit Antennen-Ohren
+  polygon(
+    ctx,
+    [
+      [14, -40],
+      [15, -54],
+      [21, -44],
+    ],
+    steel,
+  );
+  polygon(
+    ctx,
+    [
+      [25, -44],
+      [32, -53],
+      [31, -39],
+    ],
+    steel,
+  );
+  glowing(ctx, '#ff6b6b', 6, () => {
+    dot(ctx, 15, -55, 1.8, '#ff6b6b');
+    dot(ctx, 32, -54, 1.8, '#ff6b6b');
+  });
+  ellipse(ctx, 23, -36, 11, 9, steel);
+  // Durchgehendes Visier-Auge mit Scan-Punkt
+  ctx.beginPath();
+  ctx.roundRect(15, -41, 19, 6, 3);
+  ctx.fillStyle = '#212529';
+  ctx.fill();
+  const scan = 17 + ((Math.sin(pose.time * 6) + 1) / 2) * 14;
+  glowing(ctx, neon, 10, () => dot(ctx, scan, -38, 2.2, neon));
+  // Schnauzen-Gitter und Metall-Schnurrhaare
+  ctx.fillStyle = dark;
+  ctx.fillRect(28, -33, 6, 4);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#495057';
+  ctx.beginPath();
+  ctx.moveTo(33, -31);
+  ctx.lineTo(42, -33);
+  ctx.moveTo(33, -30);
+  ctx.lineTo(42, -28);
+  ctx.stroke();
+}
+
+/**
+ * Alchemisten-Perser: plüschiger Perserkater im grünen Laborkittel mit Schutzbrille auf der Stirn,
+ * Fläschchen-Gürtel und einem brodelnden Kolben in der Pfote (abwechselnd Gift und Eis).
+ */
+function drawAlchemist(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 5) * 5 : 0;
+  const tail = Math.sin(pose.time * 3) * 6;
+  const sway = Math.sin(pose.time * 2.5) * 2;
+  const fur = '#ffe8cc';
+  const shade = '#f8d9b0';
+  const icy = pose.time % 2 < 1;
+  const brew = icy ? '#74c0fc' : '#69db7c';
+
+  leg(ctx, -16, -22, -swing, 10, shade);
+  leg(ctx, 18, -22, swing, 10, shade);
+  curve(ctx, [-26, -36, -54, -44, -46 + tail, -74], 10, fur);
+  // Laborkittel
+  polygon(
+    ctx,
+    [
+      [-4, -84],
+      [-40, -14],
+      [-12, -10],
+      [22, -16],
+      [18, -70],
+    ],
+    '#2f9e44',
+  );
+  ctx.strokeStyle = '#ffd43b';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-40, -14);
+  ctx.lineTo(-12, -10);
+  ctx.lineTo(22, -16);
+  ctx.stroke();
+  ellipse(ctx, 0, -46, 32, 27, fur);
+  for (const [x, y] of [
+    [-24, -58],
+    [-28, -38],
+  ]) {
+    ellipse(ctx, x, y, 8, 7, fur);
+  }
+  // Gürtel mit kleinen Fläschchen
+  ctx.fillStyle = '#5c3d2e';
+  ctx.fillRect(-26, -34, 52, 6);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.strokeRect(-26, -34, 52, 6);
+  for (const [x, color] of [
+    [-16, '#da77f2'],
+    [-6, '#69db7c'],
+    [4, '#74c0fc'],
+  ] as Array<[number, string]>) {
+    ctx.beginPath();
+    ctx.roundRect(x, -30, 7, 10, 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.stroke();
+  }
+  leg(ctx, -20, -22, swing, 10, fur);
+  leg(ctx, 12, -22, -swing, 10, fur);
+  // Brodelnder Kolben in der Vorderpfote
+  ctx.save();
+  ctx.translate(38, -46 + sway);
+  ctx.beginPath();
+  ctx.moveTo(-3, -18);
+  ctx.lineTo(-3, -10);
+  ctx.lineTo(-10, 2);
+  ctx.quadraticCurveTo(0, 8, 10, 2);
+  ctx.lineTo(3, -10);
+  ctx.lineTo(3, -18);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  glowing(ctx, brew, 12, () => {
+    ctx.beginPath();
+    ctx.moveTo(-8, 0);
+    ctx.quadraticCurveTo(0, 6, 8, 0);
+    ctx.lineTo(5, -5);
+    ctx.lineTo(-5, -5);
+    ctx.closePath();
+    ctx.fillStyle = brew;
+    ctx.fill();
+  });
+  for (let i = 0; i < 3; i++) {
+    const rise = (pose.time * 1.6 + i / 3) % 1;
+    ctx.globalAlpha = 1 - rise;
+    dot(ctx, Math.sin(i * 2 + pose.time * 4) * 3, -20 - rise * 18, 2.2 + i * 0.6, brew);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  ellipse(ctx, 34, -42 + sway, 7, 6, fur);
+  // Breiter, flacher Perserkopf
+  polygon(
+    ctx,
+    [
+      [4, -80],
+      [4, -98],
+      [16, -86],
+    ],
+    fur,
+  );
+  polygon(
+    ctx,
+    [
+      [32, -86],
+      [44, -98],
+      [42, -78],
+    ],
+    fur,
+  );
+  ellipse(ctx, 24, -70, 24, 19, fur);
+  // Schutzbrille auf der Stirn
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#495057';
+  ctx.beginPath();
+  ctx.moveTo(2, -82);
+  ctx.lineTo(46, -82);
+  ctx.stroke();
+  for (const x of [16, 32]) {
+    ellipse(ctx, x, -83, 6.5, 5.5, '#99e9f2');
+    dot(ctx, x - 2, -85, 1.6, '#ffffff');
+  }
+  // Mürrische Augen, platte Nase, Schnurrbart
+  for (const x of [17, 33]) {
+    ellipse(ctx, x, -71, 4.5, 3.6, '#fab005');
+    ctx.fillStyle = OUTLINE;
+    ctx.fillRect(x - 0.7, -74, 1.5, 6);
+    ctx.fillStyle = fur;
+    ctx.fillRect(x - 5, -76, 10, 3);
+  }
+  ellipse(ctx, 26, -61, 6.5, 4, '#ffffff');
+  dot(ctx, 26, -63, 2.2, '#e64980');
+  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = '#868e96';
+  ctx.beginPath();
+  ctx.moveTo(32, -62);
+  ctx.lineTo(48, -65);
+  ctx.moveTo(32, -60);
+  ctx.lineTo(48, -59);
+  ctx.stroke();
+}
+
+/** Samurai-Luchs: Luchs mit Pinselohren in roter Samurai-Rüstung, Kabuto-Helm und erhobenem Katana. */
+function drawSamurailuchs(ctx: Ctx, pose: SpritePose): void {
+  const swing = pose.moving ? Math.sin(pose.time * 9) * 6 : 0;
+  const tail = Math.sin(pose.time * 5) * 2;
+  const breath = Math.sin(pose.time * 3) * 1.2;
+  const fur = '#d9a066';
+  const shade = '#b9844f';
+  const armor = '#c92a2a';
+
+  leg(ctx, -12, -26, -swing, 8, shade);
+  leg(ctx, 12, -26, swing, 8, shade);
+  // Kurzer Stummelschwanz mit schwarzer Spitze
+  curve(ctx, [-18, -40, -26, -42, -28, -50 + tail], 6, fur);
+  dot(ctx, -28, -51 + tail, 3.4, OUTLINE);
+  // Körper mit geschuppter Rüstung
+  ellipse(ctx, 0, -44 + breath, 22, 22, fur);
+  polygon(
+    ctx,
+    [
+      [-20, -56],
+      [18, -60],
+      [20, -30],
+      [-18, -26],
+    ],
+    armor,
+  );
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#ffd43b';
+  ctx.beginPath();
+  for (const y of [-50, -42, -34]) {
+    ctx.moveTo(-18, y + 2);
+    ctx.lineTo(19, y - 2);
+  }
+  ctx.stroke();
+  // Schulterplatten
+  polygon(
+    ctx,
+    [
+      [-26, -60],
+      [-8, -64],
+      [-10, -50],
+      [-28, -48],
+    ],
+    '#a61e4d',
+  );
+  leg(ctx, -16, -26, swing, 8, fur);
+  leg(ctx, 8, -26, -swing, 8, fur);
+  // Katana hoch erhoben, Klinge glänzt
+  ctx.save();
+  ctx.translate(26, -50 + breath);
+  ctx.rotate(-0.9 + Math.sin(pose.time * 2) * 0.05);
+  ctx.fillStyle = '#212529';
+  ctx.fillRect(-2.5, -2, 5, 14);
+  ctx.fillStyle = '#fcc419';
+  ctx.fillRect(-6, -4, 12, 3);
+  glowing(ctx, '#e7f5ff', 8, () => {
+    ctx.beginPath();
+    ctx.moveTo(-2, -4);
+    ctx.lineTo(-2, -50);
+    ctx.quadraticCurveTo(2, -56, 4, -50);
+    ctx.lineTo(2, -4);
+    ctx.closePath();
+    ctx.fillStyle = '#f1f3f5';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = OUTLINE;
+    ctx.stroke();
+  });
+  ctx.restore();
+  ellipse(ctx, 26, -50 + breath, 6, 5.5, fur);
+  // Kopf mit Backenbart und Pinselohren
+  polygon(
+    ctx,
+    [
+      [8, -70],
+      [10, -88],
+      [18, -74],
+    ],
+    fur,
+  );
+  polygon(
+    ctx,
+    [
+      [26, -74],
+      [34, -88],
+      [34, -68],
+    ],
+    fur,
+  );
+  curve(ctx, [10, -88, 10, -94, 8, -98], 2, OUTLINE);
+  curve(ctx, [34, -88, 35, -94, 37, -98], 2, OUTLINE);
+  polygon(
+    ctx,
+    [
+      [6, -62],
+      [0, -52],
+      [12, -56],
+    ],
+    '#f1f3f5',
+  );
+  ellipse(ctx, 22, -64, 16, 13, fur);
+  // Kabuto-Helm mit goldenem Halbmond
+  ctx.beginPath();
+  ctx.arc(21, -70, 15, Math.PI, 0);
+  ctx.closePath();
+  ctx.fillStyle = '#343a40';
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(21, -88, 9, 0.2, Math.PI - 0.2);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#fcc419';
+  ctx.stroke();
+  // Entschlossene Augen
+  for (const x of [17, 29]) {
+    ellipse(ctx, x, -64, 3.6, 3, '#94d82d');
+    ctx.fillStyle = OUTLINE;
+    ctx.fillRect(x - 0.6, -66.5, 1.3, 5);
+  }
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = OUTLINE;
+  ctx.beginPath();
+  ctx.moveTo(12, -69);
+  ctx.lineTo(20, -67);
+  ctx.moveTo(25, -67);
+  ctx.lineTo(33, -69);
+  ctx.stroke();
+  dot(ctx, 32, -58, 2, '#e64980');
+}
+
+/**
+ * Katzen-Zeppelin: violettes Luftschiff mit Katzengesicht am Bug, Ohren auf dem Rumpf,
+ * kreisendem Heckpropeller und einer Gondel mit Kater-Pilot und Bombenschacht.
+ */
+function drawZeppelin(ctx: Ctx, pose: SpritePose): void {
+  const bob = Math.sin(pose.time * 1.6) * 2;
+  const hull = '#7048e8';
+  const light = '#9775fa';
+  ctx.save();
+  ctx.translate(0, bob);
+  // Gondel mit Seilen
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = OUTLINE;
+  ctx.beginPath();
+  ctx.moveTo(-18, -44);
+  ctx.lineTo(-14, -20);
+  ctx.moveTo(18, -44);
+  ctx.lineTo(14, -20);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(-26, -22, 52, 20, 6);
+  ctx.fillStyle = '#5c3d2e';
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  // Bombenschacht und Pilot im Fenster
+  ctx.fillStyle = '#212529';
+  ctx.fillRect(-20, -4, 14, 4);
+  ctx.beginPath();
+  ctx.roundRect(2, -19, 18, 12, 3);
+  ctx.fillStyle = '#c5f6fa';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ellipse(ctx, 11, -12, 5, 4.5, '#ffa94d');
+  polygon(
+    ctx,
+    [
+      [7, -15],
+      [8, -20],
+      [10, -16],
+    ],
+    '#ffa94d',
+  );
+  polygon(
+    ctx,
+    [
+      [12, -16],
+      [14, -20],
+      [15, -15],
+    ],
+    '#ffa94d',
+  );
+  ctx.fillStyle = '#495057';
+  ctx.fillRect(7, -14, 9, 2);
+  // Heckflossen
+  polygon(
+    ctx,
+    [
+      [-58, -70],
+      [-82, -96],
+      [-70, -70],
+    ],
+    light,
+  );
+  polygon(
+    ctx,
+    [
+      [-58, -58],
+      [-82, -36],
+      [-70, -60],
+    ],
+    light,
+  );
+  // Propeller am Heck
+  ellipse(ctx, -72, -64, 4, 4, '#495057');
+  const blade = Math.abs(Math.sin(pose.time * 30)) * 14 + 2;
+  ctx.beginPath();
+  ctx.ellipse(-76, -64, 2.5, blade, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(206,212,218,0.85)';
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  // Rumpf mit Nähten
+  ellipse(ctx, 0, -64, 66, 26, hull);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#5f3dc4';
+  for (const x of [-36, -12, 12]) {
+    ctx.beginPath();
+    ctx.ellipse(x, -64, 6, 25, 0, -Math.PI / 2, Math.PI / 2);
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(-6, -76, 40, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Katzenohren oben auf dem Bug
+  polygon(
+    ctx,
+    [
+      [26, -84],
+      [30, -100],
+      [40, -86],
+    ],
+    hull,
+  );
+  polygon(
+    ctx,
+    [
+      [44, -82],
+      [56, -94],
+      [55, -76],
+    ],
+    hull,
+  );
+  // Katzengesicht am Bug
+  for (const x of [40, 54]) {
+    ellipse(ctx, x, -68, 5, 6, '#ffe066');
+    ctx.fillStyle = OUTLINE;
+    ctx.fillRect(x - 0.8, -72, 1.6, 8);
+  }
+  dot(ctx, 60, -58, 2.6, '#f783ac');
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = OUTLINE;
+  ctx.beginPath();
+  ctx.moveTo(56, -55);
+  ctx.quadraticCurveTo(52, -50, 48, -54);
+  ctx.moveTo(62, -58);
+  ctx.lineTo(76, -62);
+  ctx.moveTo(62, -56);
+  ctx.lineTo(76, -54);
+  ctx.stroke();
+  // Pfoten-Wappen auf der Flanke
+  dot(ctx, -24, -62, 6, '#ffd43b');
+  for (const [x, y] of [
+    [-31, -71],
+    [-25, -74],
+    [-18, -71],
+  ]) {
+    dot(ctx, x, y, 2.6, '#ffd43b');
+  }
+  ctx.restore();
+}
+
+/**
+ * Galaktischer Sphinx-Gott: schwebende Nacktkatze in Sphinx-Haltung mit gestreiftem Nemes-Kopftuch,
+ * leuchtendem drittem Auge, Sternen-Aura und kreisenden Planeten.
+ */
+function drawSphinxgott(ctx: Ctx, pose: SpritePose): void {
+  const float = Math.sin(pose.time * 1.8) * 3;
+  const skin = '#f3d9c9';
+  const shade = '#e3bfaa';
+  const gold = '#fcc419';
+  const lapis = '#3b5bdb';
+
+  // Kosmische Aura mit Sternen
+  ctx.save();
+  const aura = ctx.createRadialGradient(10, -80, 10, 10, -80, 95);
+  aura.addColorStop(0, 'rgba(116, 143, 252, 0.45)');
+  aura.addColorStop(1, 'rgba(116, 143, 252, 0)');
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(10, -80, 95, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  for (let i = 0; i < 6; i++) {
+    const angle = pose.time * 0.8 + (i / 6) * Math.PI * 2;
+    const twinkle = 1.4 + Math.abs(Math.sin(pose.time * 4 + i)) * 1.6;
+    dot(ctx, 10 + Math.cos(angle) * 80, -80 + Math.sin(angle) * 34, twinkle, i % 2 === 0 ? '#ffffff' : '#bac8ff');
+  }
+  ctx.save();
+  ctx.translate(0, float);
+  // Schwebende Sternen-Plattform
+  ctx.beginPath();
+  ctx.ellipse(0, -6, 60, 9, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#364fc7';
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  for (const x of [-40, -16, 8, 32]) dot(ctx, x, -6, 1.6, '#e7f5ff');
+  // Liegender Körper mit ausgestreckten Vorderpfoten
+  curve(ctx, [-44, -22, -66, -26, -60, -50 + Math.sin(pose.time * 2) * 5], 7, skin);
+  ellipse(ctx, -14, -32, 40, 20, skin);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = shade;
+  for (const x of [-30, -20, -10]) {
+    ctx.beginPath();
+    ctx.moveTo(x, -46);
+    ctx.quadraticCurveTo(x + 3, -34, x, -22);
+    ctx.stroke();
+  }
+  ellipse(ctx, 26, -18, 24, 6, skin);
+  ellipse(ctx, 22, -12, 22, 5.5, shade);
+  // Brustkragen aus Gold und Lapislazuli
+  ellipse(ctx, 22, -52, 20, 16, skin);
+  ctx.beginPath();
+  ctx.arc(24, -60, 20, 0.3, Math.PI - 0.3);
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = gold;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(24, -60, 20, 0.6, Math.PI - 0.6);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = lapis;
+  ctx.stroke();
+  // Nemes-Kopftuch mit Streifen
+  polygon(
+    ctx,
+    [
+      [4, -104],
+      [44, -104],
+      [52, -60],
+      [36, -70],
+      [12, -70],
+      [-4, -60],
+    ],
+    gold,
+  );
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = lapis;
+  for (const offset of [6, 14, 22]) {
+    ctx.beginPath();
+    ctx.moveTo(4 - offset * 0.2, -96 + offset * 1.5);
+    ctx.lineTo(-4 + offset * 0.1, -60 - offset * 0.2);
+    ctx.moveTo(44 + offset * 0.2, -96 + offset * 1.5);
+    ctx.lineTo(52 - offset * 0.1, -60 - offset * 0.2);
+    ctx.stroke();
+  }
+  // Große Ohren durch das Kopftuch
+  polygon(
+    ctx,
+    [
+      [6, -104],
+      [-6, -132],
+      [18, -110],
+    ],
+    skin,
+  );
+  polygon(
+    ctx,
+    [
+      [30, -110],
+      [54, -132],
+      [42, -104],
+    ],
+    skin,
+  );
+  ellipse(ctx, 24, -88, 18, 17, skin);
+  // Goldenes Stirnband mit Uräus-Schlange
+  ctx.fillStyle = gold;
+  ctx.fillRect(7, -104, 34, 6);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.strokeRect(7, -104, 34, 6);
+  curve(ctx, [24, -104, 20, -112, 26, -116], 3, '#2f9e44');
+  // Drittes Auge auf der Stirn
+  glowing(ctx, '#748ffc', 16, () => {
+    ellipse(ctx, 24, -96, 4, 3, '#dbe4ff');
+    dot(ctx, 24, -96, 1.6, lapis);
+  });
+  // Mandelaugen mit Kajal und schmalen Pupillen
+  for (const x of [17, 31]) {
+    glowing(ctx, '#91a7ff', 8, () => ellipse(ctx, x, -88, 5, 3.4, '#bac8ff'));
+    ctx.fillStyle = OUTLINE;
+    ctx.fillRect(x - 0.6, -91, 1.3, 6);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x + 4, -88);
+    ctx.lineTo(x + 8, -90);
+    ctx.stroke();
+  }
+  dot(ctx, 24, -80, 2.2, '#e599f7');
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = shade;
+  ctx.beginPath();
+  ctx.moveTo(24, -78);
+  ctx.lineTo(24, -76);
+  ctx.moveTo(20, -75);
+  ctx.quadraticCurveTo(24, -72, 28, -75);
+  ctx.stroke();
+  ctx.restore();
+  // Kreisender Planet vor dem Körper
+  const orbit = pose.time * 1.3;
+  const px = 10 + Math.cos(orbit) * 70;
+  const py = -70 + Math.sin(orbit) * 22;
+  ellipse(ctx, px, py, 7, 7, '#ff8787');
+  ctx.beginPath();
+  ctx.ellipse(px, py, 12, 3, -0.3, 0, Math.PI * 2);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#ffd8a8';
+  ctx.stroke();
+}
+
 function drawBody(ctx: Ctx, kind: UnitKind, pose: SpritePose): void {
   switch (kind) {
     case 'shiba':
@@ -2220,6 +2893,21 @@ function drawBody(ctx: Ctx, kind: UnitKind, pose: SpritePose): void {
       break;
     case 'imperator':
       drawImperator(ctx, pose);
+      break;
+    case 'cyberkater':
+      drawCyberkater(ctx, pose);
+      break;
+    case 'alchemist':
+      drawAlchemist(ctx, pose);
+      break;
+    case 'samurailuchs':
+      drawSamurailuchs(ctx, pose);
+      break;
+    case 'zeppelin':
+      drawZeppelin(ctx, pose);
+      break;
+    case 'sphinxgott':
+      drawSphinxgott(ctx, pose);
       break;
     case 'crazed_dackel':
     case 'crazed_mops':
@@ -2329,6 +3017,11 @@ export const SPRITE_HEIGHT: Record<UnitKind, number> = {
   ninjakater: 54,
   laserdrohne: 36,
   imperator: 132,
+  cyberkater: 56,
+  alchemist: 100,
+  samurailuchs: 98,
+  zeppelin: 104,
+  sphinxgott: 134,
   crazed_dackel: 38,
   crazed_mops: 64,
   crazed_windhund: 64,

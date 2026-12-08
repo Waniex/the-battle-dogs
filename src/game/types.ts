@@ -35,6 +35,11 @@ export type EnemyId =
   | 'ninjakater'
   | 'laserdrohne'
   | 'imperator'
+  | 'cyberkater'
+  | 'alchemist'
+  | 'samurailuchs'
+  | 'zeppelin'
+  | 'sphinxgott'
   | CrazedBossId;
 
 /** Die Verrückten Rudel-Bosse der Wochenend-Events (gegnerische Version der Verrückten Hunde). */
@@ -76,17 +81,22 @@ export type Ability =
   /** Chance, Ziele mit diesen Attributen 1,5 s einzufrieren (keine Bewegung, kein Angriff). */
   | { type: 'FREEZE'; chance: number; traits: Trait[] }
   /** Chance, Ziele mit diesen Attributen sofort zurückzuschleudern. */
-  | { type: 'KNOCKBACK'; chance: number; traits: Trait[] };
+  | { type: 'KNOCKBACK'; chance: number; traits: Trait[] }
+  /** Lässt sich weder zurückschleudern noch schubsen (Samurai-Luchs); nur der Tod wirft die Einheit um. */
+  | { type: 'KNOCKBACK_IMMUNE' };
 
 /** Art eines Treffers, bestimmt Popup und Sound. */
 export type HitKind = 'normal' | 'strong' | 'crit' | 'blocked' | 'resisted';
 export type UnitKind = DogId | EnemyId;
-/** Welt 1 bis 3, Stage 1 bis 5 innerhalb der Welt, z. B. 'w2-4'. */
-export type WorldNumber = 1 | 2 | 3;
+/** Welt 1 bis 6, Stage 1 bis 5 innerhalb der Welt, z. B. 'w2-4'. */
+export type WorldNumber = 1 | 2 | 3 | 4 | 5 | 6;
 export type StageId = `w${WorldNumber}-${1 | 2 | 3 | 4 | 5}`;
 
-/** Optisches Geschoss eines Fernkämpfers; der Treffer selbst landet sofort. */
-export type ProjectileKind = 'none' | 'letter' | 'sparkle' | 'feather' | 'water' | 'ice' | 'laser';
+/**
+ * Optisches Geschoss eines Fernkämpfers; der Treffer selbst landet sofort.
+ * 'potion' = Gift- oder Eisflasche (Alchemisten-Perser), 'bomb' = Fliegerbombe (Katzen-Zeppelin).
+ */
+export type ProjectileKind = 'none' | 'letter' | 'sparkle' | 'feather' | 'water' | 'ice' | 'laser' | 'potion' | 'bomb';
 
 /** Ein Boss ruft regelmäßig Verstärkung (Imperator-Kater). */
 export interface SummonDef {
@@ -94,6 +104,13 @@ export interface SummonDef {
   /** Sekunden zwischen zwei Rufen; der erste Ruf kommt nach dieser Zeit. */
   interval: number;
   count: number;
+}
+
+/** Ein Boss ruft Verstärkung, sobald seine eigenen HP unter einen Anteil fallen (Galaktischer Sphinx-Gott). */
+export interface PhaseSummonDef {
+  /** Anteil der eigenen HP, z. B. 0,66. */
+  below: number;
+  kinds: EnemyId[];
 }
 
 export interface UnitDef {
@@ -131,6 +148,13 @@ export interface UnitDef {
   shockwaveInterval?: number;
   /** Ruft regelmäßig Verstärkung; fehlt = nie. */
   summon?: SummonDef;
+  /** Ruft einmalig Verstärkung, wenn die eigenen HP unter die jeweilige Schwelle fallen; absteigend sortiert. */
+  phaseSummons?: PhaseSummonDef[];
+  /**
+   * Fernkampf mit Flächenschaden am Einschlagsort: trifft das nächste Ziel und alle Gegner
+   * im Umkreis von so vielen Welt-Einheiten darum (Flaschen, Bomben); fehlt = Einzelziel.
+   */
+  splashRadius?: number;
   /** true bei der Evolutionsform eines Hundes (und bei der True Form, die darauf aufbaut); steuert die Optik. */
   evolved?: boolean;
   /** true bei der True Form eines Hundes: kosmische Rüstung, Flügel und Leuchteffekte. */
@@ -197,6 +221,8 @@ export interface Unit {
   hitsTaken: number;
   /** Elite-Gegner (Mini-Boss): deutlich stärker, größer gezeichnet und mit Krone markiert. */
   elite: boolean;
+  /** Anzahl bereits ausgelöster Phasen-Rufe (Index in def.phaseSummons). */
+  phasesDone: number;
 }
 
 export interface Base {
@@ -227,6 +253,14 @@ export type EffectKind =
   | 'feather'
   | 'water'
   | 'ice'
+  /** Fliegende Gift-/Eisflasche des Alchemisten-Persers. */
+  | 'potion'
+  /** Fallende Bombe des Katzen-Zeppelins. */
+  | 'bomb'
+  /** Giftgrüne oder eisblaue Wolke, wo eine Flasche zerplatzt; color bestimmt die Sorte. */
+  | 'splash'
+  /** Feuerball, wo eine Zeppelin-Bombe einschlägt. */
+  | 'explosion'
   | 'banner'
   | 'bolt'
   /** Nahkampf: Krallen-Bogen (drei Striemen) bzw. Biss (Zahnreihen) am Ziel. */
@@ -329,6 +363,8 @@ export interface SlotSnapshot {
   cooldownTotal: number;
   affordable: boolean;
   ready: boolean;
+  /** Durch eine Stage-Regel gesperrt (NO_UBER: keine Ultra-Seltenen). */
+  blocked: boolean;
 }
 
 export interface HudSnapshot {
@@ -356,6 +392,10 @@ export interface HudSnapshot {
   enemyBaseHp: number;
   enemyBaseMaxHp: number;
   dogsDeployed: number;
+  /** Eigene Hunde, die gerade auf dem Feld kämpfen. */
+  dogsOnField: number;
+  /** Höchstzahl eigener Hunde auf dem Feld (Stage-Regel MAX_DEPLOY_10); null = unbegrenzt. */
+  deployLimit: number | null;
   enemiesDefeated: number;
   /** Gewählter Hütten-Aufsatz und sein Level. */
   towerId: AttachmentId;

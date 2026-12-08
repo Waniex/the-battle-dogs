@@ -212,6 +212,16 @@ export function GameScreen({
             🦴 {hud.treats} <span className="text-sm font-bold text-stone-500">/ {hud.maxTreats}</span>
           </div>
           <div className="text-xs font-semibold text-stone-600">+{hud.regenPerSecond} pro Sekunde</div>
+          {hud.deployLimit !== null && (
+            <div
+              className={`mt-0.5 rounded-md px-1.5 text-xs font-black tabular-nums ${
+                hud.dogsOnField >= hud.deployLimit ? 'bg-red-600 text-white' : 'bg-stone-900 text-white'
+              }`}
+              title="Stage-Regel: höchstens so viele eigene Hunde gleichzeitig auf dem Feld"
+            >
+              🐕 {hud.dogsOnField} / {hud.deployLimit} auf dem Feld
+            </div>
+          )}
         </div>
 
         {/* Wellen-Anzeige (im Endbildschirm ausgeblendet, damit sie die Überschrift nicht stört) */}
@@ -504,10 +514,20 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
           style={{ width: `${readyPercent}%` }}
         />
       </span>
-      {onCooldown && (
-        <span className="pointer-events-none absolute inset-x-0 top-0 flex h-16 items-center justify-center bg-stone-900/45 text-lg font-black tabular-nums text-white">
-          {slot.cooldownRemaining.toFixed(1)}
+      {slot.blocked ? (
+        <span
+          className="pointer-events-none absolute inset-x-0 top-0 flex h-16 flex-col items-center justify-center bg-red-900/55 text-center text-[10px] font-black leading-tight text-white"
+          title="Stage-Regel: keine Ultra-Seltenen"
+        >
+          <span className="text-2xl leading-none">🚫</span>
+          gesperrt
         </span>
+      ) : (
+        onCooldown && (
+          <span className="pointer-events-none absolute inset-x-0 top-0 flex h-16 items-center justify-center bg-stone-900/45 text-lg font-black tabular-nums text-white">
+            {slot.cooldownRemaining.toFixed(1)}
+          </span>
+        )
       )}
     </button>
   );
@@ -539,6 +559,11 @@ function ArenaResultLine({ result }: { result: ArenaResult | null }) {
   const delta = result.ratingAfter - result.ratingBefore;
   return (
     <div className="flex flex-col items-center gap-1 rounded-xl border-4 border-stone-900 bg-orange-200 px-4 py-2 text-stone-900 shadow-[0_4px_0_0_#1c1917]">
+      {result.revenge && (
+        <div className={`rounded-lg border-2 border-stone-900 px-2 text-sm font-black text-white ${result.won ? 'bg-red-600' : 'bg-stone-600'}`}>
+          {result.won ? '💢 Rache genommen! Doppelte Arena-Punkte' : '💢 Rache gescheitert, versuch es nochmal'}
+        </div>
+      )}
       <div className="text-xl font-black tabular-nums">
         🏆 {result.ratingBefore} → {result.ratingAfter}{' '}
         <span className={delta >= 0 ? 'text-emerald-700' : 'text-red-700'}>
@@ -549,6 +574,7 @@ function ArenaResultLine({ result }: { result: ArenaResult | null }) {
       <div className="text-lg font-black tabular-nums">
         ⭐ +{result.xp} XP
         {result.bones > 0 && <span className="ml-3">🦴 +{result.bones}</span>}
+        {result.clanPoints > 0 && <span className="ml-3">🐾 +{result.clanPoints} Rudel-Punkte</span>}
       </div>
       <div className="text-xs font-bold text-stone-600">
         {result.ranked ? 'Online gewertet' : 'Offline gewertet (nur in diesem Spielstand)'}

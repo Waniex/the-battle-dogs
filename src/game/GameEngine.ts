@@ -16,8 +16,10 @@ import {
   mortarStats,
 } from './config';
 import {
+  CRIT_MULTIPLIER,
   STATUS,
   evadeEvery,
+  isKnockbackImmune,
   isWaveImmune,
   resolveGuaranteedCrit,
   resolveHit,
@@ -25,7 +27,7 @@ import {
   rollStatusEffects,
   type HitResult,
 } from './combat';
-import { stageBosses } from '../data/stages';
+import { MAX_DEPLOY_LIMIT, stageBossTriggers, type BossTrigger, type StageModifier } from '../data/stages';
 import { ARENA, defenseLevel, type ArenaDefenseEntry } from './arena';
 import { DOJO, dojoRankForScore } from './dojo';
 import { dogStatMultiplier, houseHpMultiplier, regenMultiplier, type BattleSetup } from './progress';
@@ -62,7 +64,7 @@ const SPAWN_OFFSET = 30;
 /** Hunde, die im Nahkampf zubeißen statt zu kratzen. */
 const BITERS: ReadonlyArray<string> = ['dackel', 'mops', 'bernhardiner', 'cerberus', 'husky'];
 
-type AttackVisual = Exclude<EffectKind, 'spark' | 'text' | 'dust' | 'banner' | 'bolt' | 'ring' | 'shield'>;
+type AttackVisual = Exclude<EffectKind, 'spark' | 'text' | 'dust' | 'banner' | 'bolt' | 'ring' | 'shield' | 'splash' | 'explosion'>;
 
 /** Rein optische Darstellung eines Angriffs; beeinflusst weder Schaden noch Reichweite. */
 function attackVisual(attacker: Unit): AttackVisual {
@@ -128,6 +130,9 @@ export class GameEngine {
   private cooldowns: Record<DogId, number> = freshCooldowns();
   private events: GameEvent[] = [];
   private spawnQueue: QueuedSpawn[] = [];
+  /** Kampagne: Boss-Auftritte der Stage nach Schwelle absteigend; firedTriggers zählt die bereits erschienenen. */
+  private bossTriggers: BossTrigger[] = [];
+  private firedTriggers = 0;
   private waveTimer = 0;
   private nextUid = 1;
   /** Dojo: zuletzt angekündigter Rang und zuletzt getickte Sekunde. */
@@ -159,7 +164,7 @@ export class GameEngine {
     this.effects = [];
     this.status = 'playing';
     this.paused = false;
-    this.treats = START_TREATS;
+    this.treats = Math.min(this.maxTreatsFor(1), START_TREATS + this.setup.bonuses.startTreats);
     this.bowlLevel = 1;
     this.elapsed = 0;
     this.wave = 0;
@@ -169,6 +174,9 @@ export class GameEngine {
     this.mortarShells = [];
     this.towerCharge = 0;
     this.bossSpawned = false;
+    // Im Dojo kommen Bosse per Welle, der Kratzbaum verliert nie HP.
+    this.bossTriggers = this.mode === 'DOJO' ? [] : stageBossTriggers(stage);
+    this.firedTriggers = 0;
     this.cooldowns = freshCooldowns();
     this.events = [];
     this.spawnQueue = [];
@@ -230,8 +238,17 @@ export class GameEngine {
       this.events.push({ type: 'deny' });
       return false;
     }
+    if (this.isBlocked(id)) {
+      this.denyWithHint('Keine Ultra-Seltenen erlaubt!');
+      return false;
+    }
+    const limit = this.deployLimit;
+    if (limit !== null && this.dogsOnField >= limit) {
+      this.denyWithHint(`Max. ${limit} Hunde auf dem Feld!`);
+      return false;
+    }
     this.treats -= def.cost;
-    this.cooldowns[id] = def.cooldown;
+    this.cooldowns[id] = this.cooldownFor(def.cooldown);
     // Level-Multiplikator plus Welt-Boni aus den Schätzen (Welt 2: HP, Welt 3: Angriff).
     const level = dogStatMultiplier(this.setup.upgrades.dogs[id]);
     const { dogHp, dogAtk } = this.setup.bonuses;
@@ -239,6 +256,46 @@ export class GameEngine {
     this.dogsDeployed++;
     this.events.push({ type: 'deploy', kind: id });
     return true;
+  }
+
+  /** Abgelehnter Einsatz wegen einer Stage-Regel: Ton und kurzer Hinweis über der Hundehütte. */
+  private denyWithHint(text: string): void {
+    this.events.push({ type: 'deny' });
+    if (this.effects.some((effect) => effect.kind === 'text' && effect.text === text)) return;
+    this.addEffect('text', this.dogBase.x + 40, -150, 1.2, text, '#ff8787', this.dogBase.x + 40, 0, 16);
+  }
+
+  // ---------------------------------------------------------------- Stage-Regeln
+
+  hasModifier(modifier: StageModifier): boolean {
+    return this.setup.stage.modifiers?.includes(modifier) === true;
+  }
+
+  /** Hunde, die eine Stage-Regel sperrt (NO_UBER: alle Ultra-Seltenen). */
+  isBlocked(id: DogId): boolean {
+    return this.hasModifier('NO_UBER') && getDogDef(id, this.setup.forms[id]).rarity === 'ultra';
+  }
+
+  /** Höchstzahl eigener Hunde auf dem Feld; null = unbegrenzt. */
+  get deployLimit(): number | null {
+    return this.hasModifier('MAX_DEPLOY_10') ? MAX_DEPLOY_LIMIT : null;
+  }
+
+  /** Lebende eigene Hunde auf dem Feld. */
+  get dogsOnField(): number {
+    let count = 0;
+    for (const unit of this.units) if (unit.side === 'dog' && unit.hp > 0) count++;
+    return count;
+  }
+
+  /** Slot-Cooldown mit dem Welt-Bonus des Phönix-Halsbands. */
+  private cooldownFor(base: number): number {
+    return base * this.setup.bonuses.cooldown;
+  }
+
+  /** Turbo-Wellen: Abstand zwischen Wellen und Gegnern halbiert. */
+  private get spawnTempo(): number {
+    return this.hasModifier('FAST_ENEMY_SPAWN') ? 0.5 : 1;
   }
 
   upgradeBowl(): boolean {
@@ -327,7 +384,7 @@ export class GameEngine {
     const fromX = this.dogBase.x + 10;
     for (const unit of this.units) {
       if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead') continue;
-      const duration = unit.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1;
+      const duration = (unit.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1) * this.statusFactor('dog');
       unit.slowTimer = Math.max(unit.slowTimer, stats.slowSeconds * duration);
       unit.weakenTimer = Math.max(unit.weakenTimer, stats.slowSeconds * duration);
       unit.weakenAmount = Math.max(unit.weakenAmount, stats.weaken);
@@ -385,7 +442,12 @@ export class GameEngine {
   }
 
   get maxTreats(): number {
-    return BOWL_LEVELS[this.bowlLevel - 1].max;
+    return this.maxTreatsFor(this.bowlLevel);
+  }
+
+  /** Lager des Fressnapfs auf einer Stufe, vergrößert durch den Quantum-Napf. */
+  private maxTreatsFor(level: number): number {
+    return Math.round(BOWL_LEVELS[level - 1].max * this.setup.bonuses.treatCap);
   }
 
   get regenPerSecond(): number {
@@ -421,15 +483,17 @@ export class GameEngine {
       slots: this.setup.deck.map((id) => {
         const def = getDogDef(id, this.setup.forms[id]);
         const remaining = this.cooldowns[id];
+        const blocked = this.isBlocked(id);
         return {
           id,
           name: def.name,
           form: this.setup.forms[id],
           cost: def.cost,
           cooldownRemaining: remaining,
-          cooldownTotal: def.cooldown,
+          cooldownTotal: this.cooldownFor(def.cooldown),
           affordable: this.treats >= def.cost,
-          ready: remaining <= 0 && this.treats >= def.cost,
+          ready: !blocked && remaining <= 0 && this.treats >= def.cost,
+          blocked,
         };
       }),
       wave: this.wave,
@@ -440,6 +504,8 @@ export class GameEngine {
       enemyBaseHp: Math.ceil(this.enemyBase.hp),
       enemyBaseMaxHp: this.enemyBase.maxHp,
       dogsDeployed: this.dogsDeployed,
+      dogsOnField: this.dogsOnField,
+      deployLimit: this.deployLimit,
       enemiesDefeated: this.enemiesDefeated,
       towerId: this.setup.attachment.id,
       towerLevel: this.setup.attachment.level,
@@ -522,7 +588,7 @@ export class GameEngine {
         }
         const followUp: DamageFollowUp = wave.knockbackDistance > 0 ? 'force' : 'none';
         this.applyDamage(unit, resolveWaveHit(wave.damage, unit.def), wave.knockbackDistance, followUp);
-        if (wave.freezeSeconds > 0 && unit.hp > 0) this.freezeUnit(unit, wave.freezeSeconds);
+        if (wave.freezeSeconds > 0 && unit.hp > 0) this.freezeUnit(unit, wave.freezeSeconds * this.statusFactor(wave.side));
       }
     }
     // Wasserwellen löschen Boss-Druckwellen, sobald sich beide begegnen.
@@ -545,6 +611,16 @@ export class GameEngine {
   private extinguish(wave: Shockwave): void {
     this.addEffect('steam', wave.x, -70, 0.8, '', '#f1f3f5');
     this.addEffect('text', wave.x, -130, 0.9, 'GELÖSCHT!', '#74c0fc', wave.x, 0, 15);
+  }
+
+  /** Verlängerung von Einfrieren und Verlangsamen, die eine Seite verursacht (Kosmischer Sternenknochen nur für Hunde). */
+  private statusFactor(side: Side): number {
+    return side === 'dog' ? this.setup.bonuses.statusDuration : 1;
+  }
+
+  /** Krit-Faktor einer Seite; der Kosmische Sternenknochen verstärkt nur die Hunde. */
+  private critMultiplier(side: Side): number {
+    return side === 'dog' ? CRIT_MULTIPLIER * this.setup.bonuses.critDamage : CRIT_MULTIPLIER;
   }
 
   /** Friert eine Einheit ein (Bosse halb so lange) und bricht ihren laufenden Angriff ab. */
@@ -586,7 +662,7 @@ export class GameEngine {
     this.addEffect('ring', shell.toX, -20, 0.45, '', '#fff3bf', 0, 0, 80);
     this.addEffect('dust', shell.toX, 0, 0.5, '', '#d9c7a3');
     this.events.push({ type: 'mortarImpact' });
-    const hit = resolveGuaranteedCrit(shell.damage);
+    const hit = resolveGuaranteedCrit(shell.damage, this.critMultiplier('dog'));
     if (victim) {
       this.applyDamage(victim, hit, KNOCKBACK.distance, 'force');
     } else if (shell.targetUid < 0 && Math.abs(shell.toX - (this.enemyBase.x - WORLD.baseHalfWidth)) < IMPACT_RADIUS) {
@@ -611,21 +687,32 @@ export class GameEngine {
   }
 
   /** Lässt einen Boss mit Auftritts-Druckwelle und Ankündigung erscheinen; `offset` rückt ihn nach hinten. */
-  private spawnBoss(kind: EnemyId, scale: number, offset = 0): void {
+  private spawnBoss(kind: EnemyId, scale: number, offset = 0, elite = false): void {
     this.bossSpawned = true;
     const def = ENEMIES[kind];
     const edge = this.enemyBase.x - WORLD.baseHalfWidth + offset;
-    this.spawnUnit(def, this.clampToLane(edge), scale);
-    this.addEffect('ring', edge, -30, 0.6, '', '#ff6b6b', 0, 0, 170);
+    this.spawnUnit(def, this.clampToLane(edge), scale, { elite });
+    this.addEffect('ring', edge, -30, 0.6, '', elite ? '#ffd43b' : '#ff6b6b', 0, 0, 170);
     this.emitBossWave(edge, BOSS.shockwaveKnockback, scale);
   }
 
-  /** Kampagne: alle Bosse der Stage erscheinen gemeinsam, sobald die Gegner-Basis unter 70 % fällt. */
-  private spawnStageBosses(): void {
-    const bosses = stageBosses(this.setup.stage);
-    if (bosses.length === 0) return;
-    bosses.forEach((kind, index) => this.spawnBoss(kind, this.setup.stage.bossScale, index * 40));
-    const names = bosses.map((kind) => ENEMIES[kind].name);
+  /**
+   * Kampagne: Alle Boss-Trigger, deren Schwelle die Gegner-Basis unterschritten hat, erscheinen gemeinsam
+   * mit einem Banner. Ein einzelner Treffer kann mehrere Schwellen auf einmal überspringen.
+   */
+  private fireBossTriggers(hpRatio: number): void {
+    const due: BossTrigger[] = [];
+    while (this.firedTriggers < this.bossTriggers.length && hpRatio < this.bossTriggers[this.firedTriggers].below) {
+      due.push(this.bossTriggers[this.firedTriggers]);
+      this.firedTriggers++;
+    }
+    if (due.length === 0) return;
+    const bossScale = this.setup.stage.bossScale;
+    due.forEach((trigger, index) => {
+      const scale = trigger.elite ? bossScale * ELITE.statScale : bossScale;
+      this.spawnBoss(trigger.kind, scale, index * 40, trigger.elite === true);
+    });
+    const names = due.map((trigger) => trigger.title ?? ENEMIES[trigger.kind].name);
     const text = names.length === 1 ? `${names[0]} erscheint!` : `${names.join(' & ')} erscheinen!`;
     this.addEffect('banner', 0, 0, 2.6, text, '#ff6b6b');
   }
@@ -651,6 +738,30 @@ export class GameEngine {
     this.events.push({ type: 'wave', wave: this.wave });
   }
 
+  /**
+   * Phasen-Rufe (Galaktischer Sphinx-Gott): Fallen die HP unter eine Schwelle, springt die
+   * zugehörige Verstärkung auf die Lane, und eine Druckwelle stößt die Hunde zurück.
+   */
+  private checkPhaseSummons(unit: Unit): void {
+    const phases = unit.def.phaseSummons;
+    if (!phases || unit.hp <= 0) return;
+    let triggered = false;
+    while (unit.phasesDone < phases.length && unit.hp / unit.maxHp < phases[unit.phasesDone].below) {
+      const phase = phases[unit.phasesDone];
+      unit.phasesDone++;
+      triggered = true;
+      phase.kinds.forEach((kind, index) => {
+        const x = this.clampToLane(unit.x - unit.def.radius - 10 - index * 26);
+        this.spawnUnit(ENEMIES[kind], x, this.waveScale());
+        this.addEffect('dust', x, 0, 0.35, '', '#ced4da');
+      });
+    }
+    if (!triggered) return;
+    this.emitBossWave(unit.x, BOSS.shockwaveKnockback, unit.scale);
+    this.addEffect('ring', unit.x, -60, 0.7, '', '#91a7ff', 0, 0, 200);
+    this.addEffect('banner', 0, 0, 2.4, `${unit.def.name}: Phase ${unit.phasesDone + 1}!`, '#91a7ff');
+  }
+
   private updateWaves(dt: number): void {
     this.waveTimer -= dt;
     // Dojo: Ist die Welle komplett besiegt, kommt die nächste sofort nach einer kurzen Pause.
@@ -665,15 +776,17 @@ export class GameEngine {
     if (this.waveTimer <= 0) {
       this.wave++;
       const stage = this.setup.stage;
-      this.waveTimer += stage.waveInterval;
+      const tempo = this.spawnTempo;
+      const gap = stage.spawnGap * tempo;
+      this.waveTimer += stage.waveInterval * tempo;
       const scale = this.waveScale();
       const regular = stage.compose(this.wave);
       regular.forEach((kind, index) => {
-        this.spawnQueue.push({ at: this.elapsed + index * stage.spawnGap, kind, scale, elite: false });
+        this.spawnQueue.push({ at: this.elapsed + index * gap, kind, scale, elite: false });
       });
       // Elite-Gegner bilden den Schluss der Welle.
       (stage.composeElites?.(this.wave) ?? []).forEach((kind, index) => {
-        const at = this.elapsed + (regular.length + index + 1) * stage.spawnGap;
+        const at = this.elapsed + (regular.length + index + 1) * gap;
         this.spawnQueue.push({ at, kind, scale: scale * ELITE.statScale, elite: true });
       });
       this.events.push({ type: 'wave', wave: this.wave });
@@ -688,7 +801,7 @@ export class GameEngine {
         const unit = this.spawnUnit(ENEMIES[next.kind], this.enemyBase.x - SPAWN_OFFSET, next.scale, { elite: next.elite });
         if (next.elite) {
           this.addEffect('ring', unit.x, -30, 0.5, '', '#ffd43b', 0, 0, 110);
-          this.addEffect('banner', 0, 0, 2, `Leibgarde: Elite-${unit.def.name}!`, '#ffd43b');
+          this.addEffect('banner', 0, 0, 2, `Elite-${unit.def.name} rückt an!`, '#ffd43b');
           this.events.push({ type: 'boss' });
         }
       }
@@ -727,6 +840,7 @@ export class GameEngine {
       summonTimer: def.summon?.interval ?? 0,
       hitsTaken: 0,
       elite: options.elite === true,
+      phasesDone: 0,
     };
     this.units.push(unit);
     return unit;
@@ -861,7 +975,7 @@ export class GameEngine {
         this.addEffect(visual, toX - facing * 6, toY, 0.24, '', color, fromX, fromY);
         return;
       }
-      const flight = visual === 'guitar' ? 0.22 : visual === 'laser' ? 0.3 : 0.16;
+      const flight = visual === 'guitar' ? 0.22 : visual === 'laser' ? 0.3 : visual === 'potion' || visual === 'bomb' ? 0.32 : 0.16;
       this.addEffect(visual, fromX, fromY, flight, '', '#ffffff', toX, toY);
       if (projectile !== 'none') this.events.push({ type: 'shoot', projectile, guitar: visual === 'guitar' });
     };
@@ -886,11 +1000,34 @@ export class GameEngine {
         if (Math.abs(target.x - attacker.x) < Math.abs(nearest.x - attacker.x)) nearest = target;
       }
       launch(nearest.x, -26 - (nearest.def.hoverHeight ?? 0));
-      this.damageUnit(nearest, attacker);
+      const splash = attacker.def.splashRadius;
+      if (splash) {
+        // Flasche oder Bombe zerplatzt am Ziel und trifft alle Gegner im Umkreis.
+        this.addSplashEffect(attacker, nearest.x, splash);
+        for (const other of this.units) {
+          if (other.side === attacker.side || !this.isTargetable(other)) continue;
+          if (Math.abs(other.x - nearest.x) <= splash) this.damageUnit(other, attacker);
+        }
+      } else {
+        this.damageUnit(nearest, attacker);
+      }
     } else if (baseHit) {
       launch(baseEdge(), -50);
       this.damageBase(this.opposingBase(attacker.side), this.attackDamage(attacker));
     }
+  }
+
+  /** Einschlag eines Flächen-Wurfs: Explosion bei Bomben, Gift- oder Eiswolke bei Flaschen. */
+  private addSplashEffect(attacker: Unit, x: number, radius: number): void {
+    if (attacker.def.projectile === 'bomb') {
+      this.addEffect('explosion', x, -10, 0.55, '', '#ff922b', x, 0, radius);
+      this.addEffect('dust', x, 0, 0.5, '', '#868e96');
+      return;
+    }
+    const icy = attacker.def.abilities.some((ability) => ability.type === 'FREEZE');
+    // Eisflaschen und Giftflaschen wechseln sich ab; die Farbe ist rein optisch.
+    const color = icy && attacker.animTime % 2 < 1 ? '#a5d8ff' : '#8ce99a';
+    this.addEffect('splash', x, -12, 0.6, '', color, x, 0, radius);
   }
 
   /** Schaden eines Angriffs, gesenkt durch eine laufende Katzenminze-Schwächung. */
@@ -910,7 +1047,7 @@ export class GameEngine {
     }
     this.applyDamage(
       target,
-      resolveHit(attacker.def, this.attackDamage(attacker), target.def, Math.random),
+      resolveHit(attacker.def, this.attackDamage(attacker), target.def, Math.random, this.critMultiplier(attacker.side)),
       KNOCKBACK.distance * attacker.def.knockbackPower,
       attacker.def.shovesOnHit ? 'shove' : 'none',
       isMassiveCounter(attacker.def, target.def),
@@ -922,7 +1059,7 @@ export class GameEngine {
   private applyStatusEffects(target: Unit, attacker: Unit): void {
     const effects = rollStatusEffects(attacker.def, target.def, Math.random);
     if (effects.length === 0) return;
-    const duration = target.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1;
+    const duration = (target.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1) * this.statusFactor(attacker.side);
     const popupY = -target.y - (target.def.hoverHeight ?? 0) - 58;
 
     for (const effect of effects) {
@@ -930,7 +1067,8 @@ export class GameEngine {
         target.slowTimer = Math.max(target.slowTimer, STATUS.slowSeconds * duration);
         this.addEffect('text', target.x, popupY, 0.7, 'LANGSAM', '#74c0fc', target.x, 0, 13);
       } else if (effect === 'freeze') {
-        this.freezeUnit(target, STATUS.freezeSeconds);
+        // freezeUnit halbiert die Dauer bei Bossen selbst, deshalb hier nur der Sternenknochen-Bonus.
+        this.freezeUnit(target, STATUS.freezeSeconds * this.statusFactor(attacker.side));
         this.addEffect('text', target.x, popupY, 0.7, 'FROST!', '#a5d8ff', target.x, 0, 15);
       } else if (target.state !== 'knockback') {
         this.startKnockback(target, KNOCKBACK.distance, KNOCKBACK.height, KNOCKBACK.duration);
@@ -1011,9 +1149,20 @@ export class GameEngine {
       return;
     }
 
+    this.checkPhaseSummons(target);
+
     // Knockback-Schwellen: Die HP sind in knockbackCount gleich große Abschnitte geteilt.
     const segment = target.maxHp / target.def.knockbackCount;
     const crossed = Math.floor((target.maxHp - target.hp) / segment + 1e-9);
+    if (isKnockbackImmune(target.def)) {
+      // Standhaft: Schwellen werden verbucht, aber die Einheit weicht keinen Schritt zurück.
+      if (crossed > target.knockbacksTaken) {
+        target.knockbacksTaken = crossed;
+        const y = -target.y - (target.def.hoverHeight ?? 0) - 60;
+        this.addEffect('text', target.x, y, 0.8, 'STANDHAFT!', '#ffa94d', target.x, 0, 14);
+      }
+      return;
+    }
     if (crossed > target.knockbacksTaken || followUp === 'force') {
       target.knockbacksTaken = Math.max(target.knockbacksTaken, crossed);
       this.startKnockback(target, knockbackDistance, KNOCKBACK.height, KNOCKBACK.duration);
@@ -1051,16 +1200,7 @@ export class GameEngine {
     base.hp = Math.max(0, base.hp - amount);
     this.addEffect('text', edge, -70, 0.6, String(amount), base.side === 'dog' ? '#ff6b6b' : '#ffffff');
 
-    if (
-      base.side === 'enemy' &&
-      !this.bossSpawned &&
-      base.hp > 0 &&
-      base.hp / base.maxHp < BOSS.triggerHpRatio
-    ) {
-      // Stages ohne Boss melden ihn trotzdem als erledigt, damit der Check nicht jedes Mal läuft.
-      this.bossSpawned = true;
-      this.spawnStageBosses();
-    }
+    if (base.side === 'enemy' && base.hp > 0) this.fireBossTriggers(base.hp / base.maxHp);
   }
 
   /** Leckerlis für einen besiegten Gegner; gegnerische Arena-Hunde bringen einen Teil ihrer Kosten. */

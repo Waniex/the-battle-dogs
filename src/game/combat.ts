@@ -66,6 +66,7 @@ export function resolveHit(
   attackDamage: number,
   target: UnitDef,
   random: () => number,
+  critMultiplier: number = CRIT_MULTIPLIER,
 ): HitResult {
   const chance = critChance(attacker);
   const crit = chance > 0 && random() < chance;
@@ -74,7 +75,7 @@ export function resolveHit(
 
   const offense = offenseMultiplier(attacker, target);
   const defense = defenseMultiplier(attacker, target);
-  const amount = Math.max(1, Math.round(attackDamage * offense * defense * (crit ? CRIT_MULTIPLIER : 1)));
+  const amount = Math.max(1, Math.round(attackDamage * offense * defense * (crit ? critMultiplier : 1)));
 
   let kind: HitKind = 'normal';
   if (crit) kind = 'crit';
@@ -84,8 +85,8 @@ export function resolveHit(
 }
 
 /** Garantierter Krit ohne Angreifer-Einheit (Knochen-Mörser): durchschlägt Panzerung immer. */
-export function resolveGuaranteedCrit(damage: number): HitResult {
-  return { amount: Math.max(1, Math.round(damage * CRIT_MULTIPLIER)), kind: 'crit' };
+export function resolveGuaranteedCrit(damage: number, critMultiplier: number = CRIT_MULTIPLIER): HitResult {
+  return { amount: Math.max(1, Math.round(damage * critMultiplier)), kind: 'crit' };
 }
 
 /** Schaden ohne Angreifer-Einheit (Schall- und Druckwellen): Panzerung gilt, Fähigkeiten nicht. */
@@ -104,16 +105,16 @@ export const STATUS = {
 
 /**
  * Würfelt die Statuseffekte eines Treffers aus. Jede passende Fähigkeit wird einzeln gewürfelt.
- * Bosse lassen sich bremsen und einfrieren, aber nicht per Fähigkeit zurückschleudern.
+ * Bosse und KNOCKBACK_IMMUNE-Einheiten lassen sich bremsen und einfrieren, aber nicht per Fähigkeit zurückschleudern.
  */
 export function rollStatusEffects(attacker: UnitDef, target: UnitDef, random: () => number): StatusEffect[] {
   const effects: StatusEffect[] = [];
-  const isBoss = target.traits.includes('BOSS');
+  const unshakable = target.traits.includes('BOSS') || isKnockbackImmune(target);
   for (const ability of attacker.abilities) {
     if (ability.type !== 'SLOW' && ability.type !== 'FREEZE' && ability.type !== 'KNOCKBACK') continue;
     // Leere Attribut-Liste = wirkt auf jedes Ziel (z. B. Laser der Drohne gegen Hunde).
     if (ability.traits.length > 0 && !sharesTrait(ability.traits, target.traits)) continue;
-    if (ability.type === 'KNOCKBACK' && isBoss) continue;
+    if (ability.type === 'KNOCKBACK' && unshakable) continue;
     if (random() >= ability.chance) continue;
     const effect: StatusEffect =
       ability.type === 'SLOW' ? 'slow' : ability.type === 'FREEZE' ? 'freeze' : 'knockback';
@@ -124,6 +125,10 @@ export function rollStatusEffects(attacker: UnitDef, target: UnitDef, random: ()
 
 export function isWaveImmune(def: UnitDef): boolean {
   return def.abilities.some((ability) => ability.type === 'WAVE_IMMUNE');
+}
+
+export function isKnockbackImmune(def: UnitDef): boolean {
+  return def.abilities.some((ability) => ability.type === 'KNOCKBACK_IMMUNE');
 }
 
 /** Jeder wievielte Treffer verfehlt die Einheit; 0 = weicht nie aus. */
@@ -157,5 +162,7 @@ export function describeAbility(ability: Ability): string {
       return `${Math.round(ability.chance * 100)} % Rückstoß gegen ${traitList(ability.traits)}`;
     case 'EVADE':
       return `Weicht jedem ${ability.every}. Treffer aus`;
+    case 'KNOCKBACK_IMMUNE':
+      return 'Immun gegen Rückstoß und Schubsen';
   }
 }

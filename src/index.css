@@ -22,6 +22,49 @@ input {
   user-select: text;
 }
 
+/* Live-Ticker im Hauptmenü: Die Meldungen stehen doppelt im Band, damit der Lauf nahtlos weitergeht. */
+@keyframes ticker-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.ticker-track {
+  animation: ticker-scroll var(--ticker-duration, 60s) linear infinite;
+}
+
+.ticker-track:hover {
+  animation-play-state: paused;
+}
+
+@keyframes rainbow-shift {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 200% 50%;
+  }
+}
+
+.ticker-rainbow {
+  background: linear-gradient(90deg, #ff6b6b, #ffd43b, #69db7c, #4dabf7, #da77f2, #ff6b6b);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: rainbow-shift 3s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track,
+  .ticker-rainbow {
+    animation: none;
+  }
+}
+
 /* Stempel der Tagesbelohnung: fällt groß auf das Feld und federt aus. */
 @keyframes stamp {
   0% {

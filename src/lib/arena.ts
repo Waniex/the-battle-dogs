@@ -1,10 +1,10 @@
-import { ARENA, sanitizeDefense, type ArenaDefenseEntry, type ArenaOpponent } from '../game/arena';
+import { ARENA, sanitizeDefense, type ArenaDefenseEntry, type ArenaOpponent, type DefenseLogEntry } from '../game/arena';
 import { supabase } from './supabaseClient';
 
 /**
- * Zwinger-Arena in Supabase (Tabelle arena_defenses und Funktion arena_record_battle,
- * siehe supabase/arena_season.sql). Alle Funktionen werfen bei Netzwerk- oder Server-Fehlern;
- * die Oberfläche fällt dann auf KI-Gegner und lokale Wertung zurück.
+ * Zwinger-Arena in Supabase: Tabelle arena_defenses (supabase/arena_season.sql) sowie Kampflog arena_battles
+ * und Funktion arena_attack (supabase/social_v6.sql). Alle Funktionen werfen bei Netzwerk- oder Server-Fehlern;
+ * die Oberfläche fällt dann auf KI-Gegner, Demo-Log und lokale Wertung zurück.
  */
 
 const TABLE = 'arena_defenses';
@@ -94,11 +94,95 @@ export async function fetchOpponents(userId: string | null, rating: number, coun
   return pool.slice(0, count).sort((a, b) => a.rating - b.rating);
 }
 
-/** Wertet einen Kampf auf dem Server: +25 / -15. Liefert die neue Wertung, null bei zu schneller Meldung oder ohne Team. */
-export async function recordBattle(won: boolean): Promise<number | null> {
-  const { data, error } = await requireClient().rpc('arena_record_battle', { p_won: won });
+export interface AttackOutcome {
+  rating: number;
+  ratingChange: number;
+  battleId: string | null;
+  clanPoints: number;
+  avenged: boolean;
+}
+
+/**
+ * Wertet einen eigenen Angriff auf dem Server (Funktion arena_attack, supabase/social_v6.sql):
+ * Sieg +25, Rache-Sieg +50, Niederlage −15, dazu Kampflog und Rudel-Punkte.
+ * `defenderId` ist null bei KI-Gegnern (dann ohne Kampflog). Liefert null ohne eigenes Team oder bei zu schneller Meldung.
+ */
+export async function arenaAttack(
+  defenderId: string | null,
+  won: boolean,
+  attackerDeck: ReadonlyArray<ArenaDefenseEntry>,
+  revengeOf: string | null,
+): Promise<AttackOutcome | null> {
+  const { data, error } = await requireClient().rpc('arena_attack', {
+    p_defender: defenderId,
+    p_won: won,
+    p_attacker_deck: attackerDeck.map((entry) => ({ ...entry })),
+    p_revenge_of: revengeOf,
+  });
   if (error) throw error;
-  return typeof data === 'number' ? data : null;
+  if (typeof data !== 'object' || data === null) return null;
+  const row = data as Record<string, unknown>;
+  if (typeof row.rating !== 'number') return null;
+  return {
+    rating: row.rating,
+    ratingChange: typeof row.rating_change === 'number' ? row.rating_change : 0,
+    battleId: typeof row.battle_id === 'string' ? row.battle_id : null,
+    clanPoints: typeof row.clan_points === 'number' ? row.clan_points : 0,
+    avenged: row.avenged === true,
+  };
+}
+
+interface BattleRow {
+  id: string;
+  attacker_id: string;
+  attacker_name: string;
+  attacker_rating: number;
+  attacker_deck: unknown;
+  defender_won: boolean;
+  rating_change: number;
+  avenged: boolean;
+  created_at: string;
+}
+
+/** Die letzten Angriffe auf das eigene Team (Tabelle arena_battles), neueste zuerst. */
+export async function fetchDefenseLog(userId: string): Promise<DefenseLogEntry[]> {
+  const { data, error } = await requireClient()
+    .from('arena_battles')
+    .select('id, attacker_id, attacker_name, attacker_rating, attacker_deck, defender_won, rating_change, avenged, created_at')
+    .eq('defender_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(ARENA.logSize);
+  if (error) throw error;
+  const entries: DefenseLogEntry[] = [];
+  for (const row of (data ?? []) as BattleRow[]) {
+    const deck = sanitizeDefense(row.attacker_deck);
+    if (!deck) continue;
+    entries.push({
+      id: row.id,
+      attackerId: row.attacker_id,
+      attackerName: row.attacker_name,
+      attackerRating: row.attacker_rating,
+      attackerDeck: deck,
+      defenderWon: row.defender_won,
+      ratingChange: row.rating_change,
+      avenged: row.avenged,
+      createdAt: row.created_at,
+      demo: false,
+    });
+  }
+  return entries;
+}
+
+/** Anzahl offener Rachen: verlorene Verteidigungen, die noch nicht gerächt sind. */
+export async function countOpenRevenges(userId: string): Promise<number> {
+  const { count, error } = await requireClient()
+    .from('arena_battles')
+    .select('id', { count: 'exact', head: true })
+    .eq('defender_id', userId)
+    .eq('defender_won', false)
+    .eq('avenged', false);
+  if (error) throw error;
+  return count ?? 0;
 }
 
 export interface ArenaLadderEntry {

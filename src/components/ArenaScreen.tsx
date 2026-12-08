@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { DECK_SIZE, getDogDef } from '../game/config';
-import { ARENA, aiOpponents, type ArenaDefenseEntry, type ArenaOpponent } from '../game/arena';
+import { ARENA, aiOpponents, isRevengeOpen, type ArenaDefenseEntry, type ArenaOpponent, type DefenseLogEntry } from '../game/arena';
+import { timeAgo } from '../game/ticker';
 import { activeForm, averageDeckLevel, defenseSnapshot, totalDogLevel, type Progress } from '../game/progress';
 import type { DogId } from '../game/types';
 import { fetchArenaLadder, fetchOpponents, fetchOwnDefense, saveDefense, type ArenaLadderEntry } from '../lib/arena';
@@ -17,9 +18,24 @@ interface ArenaScreenProps {
   /** Vom Server gemeldete Wertung übernehmen. */
   onRatingSynced: (rating: number) => void;
   onChallenge: (opponent: ArenaOpponent) => void;
+  /** Verteidigungs-Log: echte Angriffe (online) oder Demo-Angriffe; null, solange es lädt. */
+  defenseLog: DefenseLogView | null;
+  onReloadLog: () => void;
+  onRevenge: (entry: DefenseLogEntry) => void;
   onRequestLogin: () => void;
   onBack: () => void;
 }
+
+export interface DefenseLogView {
+  entries: DefenseLogEntry[];
+  demo: boolean;
+  /** Hinweis, z. B. warum Demo-Daten gezeigt werden. */
+  note: string | null;
+  /** Ein Login würde echte Angriffe zeigen. */
+  canLogin: boolean;
+}
+
+type ArenaTab = 'fight' | 'log';
 
 type SearchState =
   | { state: 'idle' }
@@ -42,7 +58,105 @@ export function DefenseRow({ defense, size = 'h-10' }: { defense: ReadonlyArray<
   );
 }
 
-/** Zwinger-Arena: Verteidigungs-Team aufstellen und hochladen, Gegner suchen, Rangliste. */
+/** Verteidigungs-Log: die letzten 20 Angriffe auf den eigenen Zwinger, mit Rache-Knopf bei Niederlagen. */
+function DefenseLogPanel({
+  log,
+  onReload,
+  onRevenge,
+  onRequestLogin,
+}: {
+  log: DefenseLogView | null;
+  onReload: () => void;
+  onRevenge: (entry: DefenseLogEntry) => void;
+  onRequestLogin: () => void;
+}) {
+  const now = new Date();
+  return (
+    <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-black">
+          🛡️ Verteidigungs-Log{' '}
+          <span className="text-sm font-bold text-stone-600">· die letzten {ARENA.logSize} Angriffe auf deinen Zwinger</span>
+        </h2>
+        <button
+          type="button"
+          onClick={onReload}
+          className="rounded-xl border-2 border-stone-900 bg-sky-200 px-3 py-1 text-xs font-black shadow-[0_3px_0_0_#1c1917] transition hover:bg-sky-100 active:translate-y-0.5 active:shadow-none"
+        >
+          ↻ Aktualisieren
+        </button>
+      </div>
+      <p className="mt-1 text-xs font-semibold text-stone-600">
+        Hat dich jemand besiegt, kannst du dich mit genau seinem Angriffs-Deck messen. Ein Rache-Sieg bringt doppelte
+        Arena-Punkte (+{ARENA.revengeRating}).
+      </p>
+      {log?.note && (
+        <p className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border-2 border-dashed border-stone-400 bg-stone-50 px-2 py-1 text-xs font-bold text-stone-600">
+          {log.note}
+          {log.canLogin && (
+            <button type="button" onClick={onRequestLogin} className="underline decoration-2 underline-offset-2">
+              Anmelden
+            </button>
+          )}
+        </p>
+      )}
+      {!log ? (
+        <p className="mt-3 animate-pulse text-sm font-bold text-stone-500">Lade Angriffe …</p>
+      ) : log.entries.length === 0 ? (
+        <p className="mt-3 rounded-xl bg-stone-100 px-3 py-4 text-center text-sm font-bold text-stone-600">
+          Noch hat niemand deinen Zwinger angegriffen. Stelle ein starkes Verteidigungs-Team auf!
+        </p>
+      ) : (
+        <ul className="mt-3 flex flex-col gap-2">
+          {log.entries.map((entry) => {
+            const open = isRevengeOpen(entry);
+            return (
+              <li
+                key={entry.id}
+                className={`flex flex-col gap-2 rounded-xl border-2 p-2 sm:flex-row sm:items-center ${
+                  entry.defenderWon ? 'border-emerald-600 bg-emerald-50' : open ? 'border-red-600 bg-red-50' : 'border-stone-300 bg-stone-50'
+                }`}
+              >
+                <span
+                  className={`w-fit shrink-0 rounded-lg border-2 border-stone-900 px-2 py-0.5 text-xs font-black ${
+                    entry.defenderWon ? 'bg-emerald-300' : 'bg-red-300'
+                  }`}
+                >
+                  {entry.defenderWon ? '🛡️ Verteidigt' : '💥 Verloren'}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-black">
+                    {entry.attackerName} <span className="text-xs font-bold text-stone-600">· 🏆 {entry.attackerRating}</span>
+                  </div>
+                  <div className="text-xs font-bold text-stone-600">
+                    {timeAgo(entry.createdAt, now)} · Angreifer {entry.ratingChange >= 0 ? '+' : ''}
+                    {entry.ratingChange}
+                  </div>
+                </div>
+                <DefenseRow defense={entry.attackerDeck} size="h-8" />
+                <div className="shrink-0">
+                  {open ? (
+                    <button
+                      type="button"
+                      onClick={() => onRevenge(entry)}
+                      className="animate-pulse rounded-xl border-4 border-stone-900 bg-red-600 px-3 py-1.5 text-sm font-black text-white shadow-[0_3px_0_0_#1c1917] transition hover:bg-red-500 active:translate-y-0.5 active:shadow-none"
+                    >
+                      RACHE! (2x Punkte)
+                    </button>
+                  ) : entry.avenged ? (
+                    <span className="rounded-lg border-2 border-stone-900 bg-lime-300 px-2 py-1 text-xs font-black">✓ Gerächt</span>
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** Zwinger-Arena: Verteidigungs-Team aufstellen und hochladen, Gegner suchen, Rangliste, Verteidigungs-Log. */
 export function ArenaScreen({
   progress,
   account,
@@ -50,9 +164,13 @@ export function ArenaScreen({
   onSetDefense,
   onRatingSynced,
   onChallenge,
+  defenseLog,
+  onReloadLog,
+  onRevenge,
   onRequestLogin,
   onBack,
 }: ArenaScreenProps) {
+  const [tab, setTab] = useState<ArenaTab>('fight');
   const [search, setSearch] = useState<SearchState>({ state: 'idle' });
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -142,6 +260,7 @@ export function ArenaScreen({
   }, [online, userId, progress]);
 
   const ranked = online && userId !== null && hasOnlineTeam === true;
+  const openRevenges = defenseLog ? defenseLog.entries.filter(isRevengeOpen).length : 0;
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col gap-4 p-4 text-stone-900">
@@ -173,6 +292,39 @@ export function ArenaScreen({
         </p>
       )}
 
+      <div className="flex gap-2" role="tablist" aria-label="Arena-Bereiche">
+        {(
+          [
+            ['fight', '⚔️ Kampf & Team', 0],
+            ['log', '🛡️ Verteidigungs-Log', openRevenges],
+          ] as const
+        ).map(([id, label, badge]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`relative rounded-xl border-4 border-stone-900 px-4 py-1.5 text-sm font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none ${
+              tab === id ? 'bg-orange-400 text-white' : 'bg-white hover:bg-orange-50'
+            }`}
+          >
+            {label}
+            {badge > 0 && (
+              <span className="absolute -right-2 -top-2 grid h-6 min-w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 px-1 text-xs font-black text-white">
+                {badge}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'log' && (
+        <DefenseLogPanel log={defenseLog} onReload={onReloadLog} onRevenge={onRevenge} onRequestLogin={onRequestLogin} />
+      )}
+
+      {tab === 'fight' && (
+      <>
       {/* Verteidigungs-Team */}
       <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -359,6 +511,8 @@ export function ArenaScreen({
             ))}
           </ol>
         </section>
+      )}
+      </>
       )}
 
       <div className="flex justify-center pb-4">

@@ -19,11 +19,14 @@ import {
   LEGACY_STAGE_MAP,
   STAGES,
   STAGE_IDS,
+  STAR_LEVEL_INFO,
   computeWorldBonuses,
   isStageId,
   rollTreasure,
+  worldStages,
   type ArenaDef,
   type StageDef,
+  type StarLevel,
   type TreasureCollection,
   type TreasureQuality,
   type WorldBonuses,
@@ -31,7 +34,20 @@ import {
 import type { EventStageDef } from '../data/events';
 import { ARENA, arenaWinBones, nextLocalRating, type ArenaDefenseEntry, type ArenaResult } from './arena';
 import { isSeasonId, mergeSeasonRecord, type SeasonRecord, type SeasonReward } from './season';
-import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, StageId } from './types';
+import {
+  CLAN,
+  addWeeklyPoints,
+  chestReward,
+  clanNameError,
+  clanTagError,
+  isClanColor,
+  normalizeClanName,
+  normalizeClanTag,
+  sanitizeLocalClan,
+  type ChestTier,
+  type LocalClan,
+} from './clan';
+import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, StageId, WorldNumber } from './types';
 
 /**
  * Meta-Fortschritt zwischen den Kämpfen: XP, Goldene Knochen, Hunde-Besitz, Level,
@@ -68,7 +84,12 @@ export interface Progress {
   owned: DogId[];
   /** Noch nicht eingelöste Duplikate je Hund. */
   spares: Record<DogId, number>;
+  /** Auf 1★ geschaffte Stages (der Name stammt aus der Zeit vor den Sterne-Stufen und bleibt für alte Stände). */
   clearedStages: StageId[];
+  /** Auf 2★ geschaffte Stages. */
+  clearedStagesStar2: StageId[];
+  /** Auf 3★ geschaffte Stages. */
+  clearedStagesStar3: StageId[];
   /** Ausgerüstete Hunde in Slot-Reihenfolge, 1 bis DECK_SIZE Stück. */
   deck: DogId[];
   /** Gewählte Form je Hund; 'evolved' wirkt erst ab EVOLUTION_LEVEL. */
@@ -107,6 +128,12 @@ export interface Progress {
   seasonRecords: SeasonRecord[];
   /** Saisons, deren Platzierungs-Belohnung schon ausgezahlt wurde. */
   seasonClaims: string[];
+  /** Gerächte Demo-Angriffe aus dem Offline-Verteidigungs-Log. */
+  arenaAvenged: string[];
+  /** Rudel im Offline-Modus (gegründet oder Demo-Rudel); online gilt das Rudel auf dem Server. */
+  localClan: LocalClan | null;
+  /** Wochen, deren Sonntags-Truhe schon geöffnet wurde. */
+  clanChestClaims: string[];
 }
 
 /** Alle Verrückten Hunde, die es geben kann. */
@@ -244,6 +271,8 @@ export function createDefaultProgress(): Progress {
     owned: [...STARTER_DOGS],
     spares: dogRecord(() => 0),
     clearedStages: [],
+    clearedStagesStar2: [],
+    clearedStagesStar3: [],
     deck: [...DEFAULT_DECK],
     forms: createDefaultForms(),
     dojoHighscore: 0,
@@ -264,6 +293,9 @@ export function createDefaultProgress(): Progress {
     arenaDefense: [],
     seasonRecords: [],
     seasonClaims: [],
+    arenaAvenged: [],
+    localClan: null,
+    clanChestClaims: [],
   };
 }
 
@@ -508,16 +540,58 @@ export function redeemSpare(progress: Progress, id: DogId, choice: 'level' | 'xp
 
 // ---------------------------------------------------------------- Stages und Belohnungen
 
-/** Eine Stage ist offen, wenn alle Stages davor geschafft sind. */
-export function isStageUnlocked(progress: Progress, stageId: StageId): boolean {
+/** Auf der jeweiligen Sterne-Stufe geschaffte Stages. */
+export function clearedAt(progress: Progress, star: StarLevel): ReadonlyArray<StageId> {
+  if (star === 3) return progress.clearedStagesStar3;
+  if (star === 2) return progress.clearedStagesStar2;
+  return progress.clearedStages;
+}
+
+function withClearedAt(progress: Progress, star: StarLevel, cleared: StageId[]): Progress {
+  if (star === 3) return { ...progress, clearedStagesStar3: cleared };
+  if (star === 2) return { ...progress, clearedStagesStar2: cleared };
+  return { ...progress, clearedStages: cleared };
+}
+
+/** Ob eine Welt auf allen 5 Stages einer Sterne-Stufe geschafft ist. */
+export function isWorldCleared(progress: Progress, world: WorldNumber, star: StarLevel): boolean {
+  const cleared = clearedAt(progress, star);
+  return worldStages(world).every((stage) => cleared.includes(stage.id));
+}
+
+/** 2★ öffnet sich, wenn alle 5 Stages der Welt auf 1★ geschafft sind, 3★ nach allen 5 auf 2★. */
+export function isStarUnlocked(progress: Progress, world: WorldNumber, star: StarLevel): boolean {
+  if (star === 1) return true;
+  return isWorldCleared(progress, world, star === 3 ? 2 : 1);
+}
+
+/**
+ * Eine Stage ist offen, wenn die Stage davor geschafft ist. Auf 1★ läuft die Kette durch die ganze Kampagne,
+ * auf 2★ und 3★ beginnt sie in jeder Welt neu, sobald die Stufe freigeschaltet ist.
+ */
+export function isStageUnlocked(progress: Progress, stageId: StageId, star: StarLevel = 1): boolean {
   const index = STAGES.findIndex((stage) => stage.id === stageId);
-  return index <= 0 || progress.clearedStages.includes(STAGES[index - 1].id);
+  if (index < 0) return false;
+  const stage = STAGES[index];
+  if (star === 1) return index === 0 || progress.clearedStages.includes(STAGES[index - 1].id);
+  if (!isStarUnlocked(progress, stage.world, star)) return false;
+  const previous = worldStages(stage.world).find((entry) => entry.number === stage.number - 1);
+  return !previous || clearedAt(progress, star).includes(previous.id);
+}
+
+/** Höchste geschaffte Sterne-Stufe einer Stage (0 = noch nicht geschafft). */
+export function starsEarned(progress: Progress, stageId: StageId): 0 | StarLevel {
+  if (progress.clearedStagesStar3.includes(stageId)) return 3;
+  if (progress.clearedStagesStar2.includes(stageId)) return 2;
+  return progress.clearedStages.includes(stageId) ? 1 : 0;
 }
 
 /**
  * Sieg: volle Stage-Belohnung an XP und Knochen, beim ersten Mal doppelt, dazu ggf. ein neuer Basis-Hund
  * und mit etwas Glück der Welt-Schatz der Stage (beim ersten Sieg garantiert).
  * Niederlage: Trostpreis bis zu 30 % der XP, je nach Schaden an der Gegner-Basis; keine Knochen, kein Schatz.
+ * Auf 2★ und 3★ gibt es die einfache Stage-Belohnung, beim ersten Sieg auf der Stufe zusätzlich deren
+ * Extra-Knochen und Hundemarken; der Schatz kann wie bei jedem Wiederholungs-Sieg gefunden werden.
  * `random` liefert Zahlen in [0, 1) und wird nur für den Schatz-Wurf benutzt.
  */
 export function computeBattleReward(
@@ -526,7 +600,25 @@ export function computeBattleReward(
   won: boolean,
   enemyBaseHpRatio: number,
   random: () => number = Math.random,
+  star: StarLevel = 1,
 ): BattleReward {
+  if (won && star > 1) {
+    const firstClear = !clearedAt(progress, star).includes(stage.id);
+    const bonus = STAR_LEVEL_INFO[star];
+    const quality = rollTreasure(random, false);
+    const previous = progress.treasures[stage.id] ?? null;
+    return {
+      xp: stage.xpReward,
+      bones: stage.boneReward + (firstClear ? bonus.firstClearBones : 0),
+      firstClear,
+      unlockedDog: null,
+      treasure:
+        quality === null
+          ? null
+          : { stage: stage.id, quality, previous, improved: previous === null || quality > previous },
+      dogTags: firstClear ? { ...bonus.firstClearTags } : {},
+    };
+  }
   if (!won) {
     const damageDone = Math.max(0, Math.min(1, 1 - enemyBaseHpRatio));
     return {
@@ -561,11 +653,15 @@ export function applyBattleReward(
   stageId: StageId,
   won: boolean,
   reward: BattleReward,
+  star: StarLevel = 1,
 ): Progress {
-  const clearedStages =
-    won && !progress.clearedStages.includes(stageId)
-      ? [...progress.clearedStages, stageId]
-      : progress.clearedStages;
+  const before = clearedAt(progress, star);
+  const cleared = won && !before.includes(stageId) ? STAGE_IDS.filter((id) => id === stageId || before.includes(id)) : [...before];
+  const withStars = addDogTags(withClearedAt(progress, star, cleared), reward.dogTags);
+  return applyStageLoot(withStars, reward);
+}
+
+function applyStageLoot(progress: Progress, reward: BattleReward): Progress {
   const owned =
     reward.unlockedDog && !progress.owned.includes(reward.unlockedDog)
       ? [...progress.owned, reward.unlockedDog]
@@ -581,7 +677,6 @@ export function applyBattleReward(
     ...progress,
     xp: progress.xp + reward.xp,
     bones: progress.bones + reward.bones,
-    clearedStages,
     owned,
     treasures,
   };
@@ -673,20 +768,25 @@ export function averageDeckLevel(progress: Progress): number {
 /**
  * Ergebnis eines Arena-Kampfs. `serverRating` ist die vom Server bestätigte neue Wertung,
  * null bei Gast-Spielern, KI-Gegnern oder wenn der Server nicht erreichbar war.
+ * Ein Rache-Sieg bringt doppelte Arena-Punkte; `clanPoints` sind die gutgeschriebenen Rudel-Punkte.
  */
 export function computeArenaResult(
   progress: Progress,
   opponentRating: number,
   won: boolean,
   serverRating: number | null,
+  revenge = false,
+  clanPoints = 0,
 ): ArenaResult {
   return {
     won,
     xp: won ? ARENA.winXp : ARENA.lossXp,
     bones: won ? arenaWinBones(progress.arenaRating, opponentRating) : 0,
     ratingBefore: progress.arenaRating,
-    ratingAfter: serverRating ?? nextLocalRating(progress.arenaRating, won),
+    ratingAfter: serverRating ?? nextLocalRating(progress.arenaRating, won, revenge),
     ranked: serverRating !== null,
+    revenge,
+    clanPoints: Math.max(0, Math.floor(clanPoints)),
   };
 }
 
@@ -698,6 +798,93 @@ export function applyArenaResult(progress: Progress, result: ArenaResult): Progr
     arenaRating: result.ratingAfter,
     arenaWins: progress.arenaWins + (result.won ? 1 : 0),
     arenaLosses: progress.arenaLosses + (result.won ? 0 : 1),
+  };
+}
+
+/** So viele gerächte Demo-Angriffe merkt sich der Spielstand. */
+const AVENGED_KEPT = 60;
+
+function isDemoLogId(value: unknown): value is string {
+  return typeof value === 'string' && /^demo-\d{4}-\d{2}-\d{2}-\d{1,2}$/.test(value);
+}
+
+/** Markiert einen Demo-Angriff als gerächt (Offline-Modus). */
+export function markAvenged(progress: Progress, logId: string): Progress {
+  if (!isDemoLogId(logId) || progress.arenaAvenged.includes(logId)) return progress;
+  return { ...progress, arenaAvenged: [logId, ...progress.arenaAvenged].slice(0, AVENGED_KEPT) };
+}
+
+// ---------------------------------------------------------------- Rudel-Clans (Offline-Modus) und Sonntags-Truhe
+
+/** Schreibt dem lokalen Rudel Punkte gut; ohne lokales Rudel bleibt alles, wie es ist. */
+export function addLocalClanPoints(progress: Progress, points: number, now: Date): Progress {
+  const clan = progress.localClan;
+  if (!clan || points <= 0) return progress;
+  return { ...progress, localClan: { ...clan, weekly: addWeeklyPoints(clan.weekly, points, now) } };
+}
+
+export interface ClanFounding {
+  name: string;
+  tag: string;
+  color: string;
+  minRating: number;
+}
+
+/** Prüft die Angaben zum Gründen; liefert die bereinigten Werte oder eine Fehlermeldung. */
+export function validateClanFounding(raw: ClanFounding): { ok: true; value: ClanFounding } | { ok: false; error: string } {
+  const name = normalizeClanName(raw.name);
+  const tag = normalizeClanTag(raw.tag);
+  const error = clanNameError(name) ?? clanTagError(tag) ?? (isClanColor(raw.color) ? null : 'Bitte eine Wappenfarbe wählen.');
+  if (error) return { ok: false, error };
+  const minRating = Math.max(0, Math.min(CLAN.maxMinRating, Math.floor(raw.minRating)));
+  return { ok: true, value: { name, tag, color: raw.color, minRating } };
+}
+
+/** Zieht die Gründungskosten ab; null, wenn die Goldenen Knochen nicht reichen. */
+export function payClanFounding(progress: Progress): Progress | null {
+  if (progress.bones < CLAN.foundingCost) return null;
+  return { ...progress, bones: progress.bones - CLAN.foundingCost };
+}
+
+/** Gründet ein lokales Rudel (Offline-Modus) und bezahlt es; null bei ungültigen Angaben oder zu wenig Knochen. */
+export function foundLocalClan(progress: Progress, founding: ClanFounding, now: Date, id: string): Progress | null {
+  const checked = validateClanFounding(founding);
+  const paid = payClanFounding(progress);
+  if (!checked.ok || !paid || progress.localClan) return null;
+  const { name, tag, color, minRating } = checked.value;
+  return {
+    ...paid,
+    localClan: {
+      id,
+      name,
+      tag,
+      color,
+      minRating,
+      founder: true,
+      weekly: addWeeklyPoints({ week: '2000-W01', points: 0, prevWeek: null, prevPoints: 0 }, 0, now),
+    },
+  };
+}
+
+export function setLocalClan(progress: Progress, clan: LocalClan | null): Progress {
+  return { ...progress, localClan: clan };
+}
+
+/** Die Truhe dieser Woche wurde schon geöffnet? */
+export function isChestClaimed(progress: Progress, week: string): boolean {
+  return progress.clanChestClaims.includes(week);
+}
+
+/** Öffnet die Sonntags-Truhe einer Woche; null, wenn sie schon geöffnet wurde. */
+export function claimClanChest(progress: Progress, week: string, tier: ChestTier): Progress | null {
+  if (!isSeasonId(week) || isChestClaimed(progress, week)) return null;
+  const reward = chestReward(tier);
+  const withTags = addDogTags(progress, reward.tags);
+  return {
+    ...withTags,
+    xp: progress.xp + reward.xp,
+    bones: progress.bones + reward.bones,
+    clanChestClaims: [week, ...progress.clanChestClaims].sort().reverse().slice(0, SEASON_CLAIMS_KEPT),
   };
 }
 
@@ -886,6 +1073,9 @@ export function sanitizeProgress(raw: unknown): Progress {
     owned,
     spares: dogRecord((id) => clampInt(rawSpares[id], 0, 9999, 0)),
     clearedStages,
+    // Ab v7: Fortschritt je Sterne-Stufe; ältere Stände starten auf 2★ und 3★ ohne geschaffte Stages.
+    clearedStagesStar2: sanitizeClearedStages(data.clearedStagesStar2),
+    clearedStagesStar3: sanitizeClearedStages(data.clearedStagesStar3),
     deck,
     forms: dogRecord((id): DogForm => {
       const form = rawForms[id];
@@ -916,6 +1106,14 @@ export function sanitizeProgress(raw: unknown): Progress {
     seasonRecords: sanitizeSeasonRecords(data.seasonRecords),
     seasonClaims: Array.isArray(data.seasonClaims)
       ? [...new Set((data.seasonClaims as unknown[]).filter(isSeasonId))].sort().reverse().slice(0, SEASON_CLAIMS_KEPT)
+      : [],
+    // Ab v6: Rache, Rudel und Sonntags-Truhe; ältere Stände starten ohne Rudel.
+    arenaAvenged: Array.isArray(data.arenaAvenged)
+      ? [...new Set((data.arenaAvenged as unknown[]).filter(isDemoLogId))].slice(0, AVENGED_KEPT)
+      : [],
+    localClan: sanitizeLocalClan(data.localClan),
+    clanChestClaims: Array.isArray(data.clanChestClaims)
+      ? [...new Set((data.clanChestClaims as unknown[]).filter(isSeasonId))].sort().reverse().slice(0, SEASON_CLAIMS_KEPT)
       : [],
   };
 }

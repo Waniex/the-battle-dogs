@@ -12,6 +12,10 @@ export const ARENA = {
   startRating: 1000,
   winRating: 25,
   lossRating: 15,
+  /** Rache-Sieg: doppelte Arena-Punkte. */
+  revengeRating: 50,
+  /** So viele Angriffe zeigt das Verteidigungs-Log. */
+  logSize: 20,
   /** So viele Gegner bietet die Gegnersuche an. */
   opponentCount: 3,
   /** Gegnersuche: Wertungs-Fenster nach oben und unten. */
@@ -47,6 +51,8 @@ export interface ArenaOpponent {
   rating: number;
   defense: ArenaDefenseEntry[];
   ai: boolean;
+  /** Rückkampf: ID des verlorenen Verteidigungs-Kampfs aus dem Log. */
+  revengeOf?: string;
 }
 
 /** Ergebnis eines Arena-Kampfs für den Siegbildschirm. */
@@ -58,6 +64,45 @@ export interface ArenaResult {
   ratingAfter: number;
   /** true, wenn die Wertung vom Server bestätigt wurde. */
   ranked: boolean;
+  /** true bei einem Rache-Kampf. */
+  revenge: boolean;
+  /** Gutgeschriebene Rudel-Punkte, 0 ohne Rudel. */
+  clanPoints: number;
+}
+
+/** Ein Angriff auf das eigene Verteidigungs-Team. */
+export interface DefenseLogEntry {
+  id: string;
+  attackerId: string;
+  attackerName: string;
+  attackerRating: number;
+  /** Deck des Angreifers in Spawn-Reihenfolge; Gegner-Team beim Rückkampf. */
+  attackerDeck: ArenaDefenseEntry[];
+  defenderWon: boolean;
+  /** Wertungsänderung des Angreifers. */
+  ratingChange: number;
+  avenged: boolean;
+  /** ISO-Zeitpunkt. */
+  createdAt: string;
+  /** true bei Demo-Einträgen ohne Server. */
+  demo: boolean;
+}
+
+/** Offene Rache: verlorene Verteidigung, noch nicht gerächt. */
+export function isRevengeOpen(entry: DefenseLogEntry): boolean {
+  return !entry.defenderWon && !entry.avenged;
+}
+
+/** Gegner für den Rückkampf: das gespeicherte Angriffs-Deck des Angreifers. */
+export function revengeOpponent(entry: DefenseLogEntry): ArenaOpponent {
+  return {
+    id: entry.demo ? `revenge-${entry.id}` : entry.attackerId,
+    name: entry.attackerName,
+    rating: entry.attackerRating,
+    defense: entry.attackerDeck.map((item) => ({ ...item })),
+    ai: entry.demo,
+    revengeOf: entry.id,
+  };
 }
 
 function clampLevel(value: unknown): number {
@@ -133,9 +178,10 @@ export function arenaWinBones(ownRating: number, opponentRating: number): number
   return Math.max(60, Math.min(200, Math.round(100 + (opponentRating - ownRating) / 4)));
 }
 
-/** Lokale Wertung nach einem Kampf (offline oder wenn der Server nicht antwortet). */
-export function nextLocalRating(rating: number, won: boolean): number {
-  return Math.max(0, rating + (won ? ARENA.winRating : -ARENA.lossRating));
+/** Lokale Wertung nach einem Kampf (offline oder wenn der Server nicht antwortet); Rache-Siege zählen doppelt. */
+export function nextLocalRating(rating: number, won: boolean, revenge = false): number {
+  const gain = revenge ? ARENA.revengeRating : ARENA.winRating;
+  return Math.max(0, rating + (won ? gain : -ARENA.lossRating));
 }
 
 // ---------------------------------------------------------------- KI-Gegner (Offline-Modus)
@@ -211,6 +257,52 @@ export function aiOpponent(seed: number, rating: number, playerLevel: number): A
     defense,
     ai: true,
   };
+}
+
+// ---------------------------------------------------------------- Demo-Verteidigungs-Log (Offline-Modus)
+
+function dateSeed(day: string): number {
+  let hash = 2166136261;
+  for (const char of day) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return hash >>> 0;
+}
+
+/**
+ * Angriffe von KI-Rudeln auf das eigene Team für den Offline-Modus. Jeden Tag (`day` als YYYY-MM-DD)
+ * gibt es neue Angriffe aus der Nacht davor; `dayStart` ist Mitternacht dieses Tages.
+ * Gerächte Einträge stehen in `avenged`.
+ */
+export function demoDefenseLog(
+  day: string,
+  dayStart: Date,
+  rating: number,
+  playerLevel: number,
+  avenged: ReadonlyArray<string>,
+): DefenseLogEntry[] {
+  const seed = dateSeed(day);
+  const random = seededRandom(seed);
+  const count = 4 + Math.floor(random() * 3);
+  const entries: DefenseLogEntry[] = [];
+  let hoursAgo = 0.5 + random() * 2;
+  for (let i = 0; i < count; i++) {
+    const attacker = aiOpponent(seed + i * 7907, rating + Math.floor(random() * 120) - 60, playerLevel);
+    const id = `demo-${day}-${i}`;
+    const defenderWon = random() < 0.4;
+    entries.push({
+      id,
+      attackerId: attacker.id,
+      attackerName: attacker.name,
+      attackerRating: attacker.rating,
+      attackerDeck: attacker.defense,
+      defenderWon,
+      ratingChange: defenderWon ? -ARENA.lossRating : ARENA.winRating,
+      avenged: !defenderWon && avenged.includes(id),
+      createdAt: new Date(dayStart.getTime() - hoursAgo * 3_600_000).toISOString(),
+      demo: true,
+    });
+    hoursAgo += 1 + random() * 6;
+  }
+  return entries;
 }
 
 /** Drei KI-Gegner rund um die eigene Wertung: etwas schwächer, gleich stark, etwas stärker. */

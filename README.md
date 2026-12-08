@@ -1,4 +1,4 @@
-# The Battle Dogs – v5.0 True Form, Turm-Aufsätze und Endgame
+# The Battle Dogs – v7.0 Endgame: Welten 4 bis 6
 
 2D-Lane-Defense mit Hunden. React + TypeScript + Tailwind für Menü und HUD,
 eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedural.
@@ -7,6 +7,104 @@ eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedu
 Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHub Actions
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
+
+## Endgame: Welten 4 bis 6 (v7.0, Schritt 1)
+
+Nach dem Thronsaal des Imperators geht die Kampagne mit 15 neuen Stages (`w4-1` bis `w6-5`) weiter.
+
+| Welt | Schauplatz | Welt-Schatz (alle 5 Schätze in Gold) |
+|---|---|---|
+| 4 | Cyber-Katzen-Labor | Quantum-Napf: +20 % Max-Leckerlis, +300 Start-Leckerlis |
+| 5 | Vulkan & Geister-Schlucht | Phönix-Halsband: −15 % Spawn-Cooldown aller Hunde |
+| 6 | Katzen-Mondstation | Kosmischer Sternenknochen: +25 % Krit-Schaden, +25 % Frost- und Bremsdauer |
+
+Wie bei Welt 1 bis 3 wirkt der Bonus erst mit allen 5 Schätzen der Welt und skaliert mit ihrer Qualität
+(Bronze ⅓, Silber ⅔, Gold voll).
+
+**Neue Gegner:**
+
+| Gegner | Attribute | Besonderheit |
+|---|---|---|
+| Cyber-Kater | Gepanzert, Katze | Extrem schnell, Metallpanzer: ohne Krit nur 1 Schaden |
+| Samurai-Luchs | Katze | Gewaltiger Katana-Schaden, `KNOCKBACK_IMMUNE` (kein Rückstoß, kein Schubsen) |
+| Alchemisten-Perser | Boss | Fernkampf, Gift-/Eisflaschen mit Spritzbereich; Eis friert Hunde 1,5 s ein |
+| Katzen-Zeppelin | Fliegend, Boss | Größte Reichweite, Bomben mit Flächenschaden und Verlangsamung |
+| Galaktischer Sphinx-Gott | Boss, Fliegend | Finalboss: Druckwelle alle 8 s, ruft bei 66 % und 33 % HP Cyber-Kater und Samurai-Luchse |
+
+**Boss-Trigger nach Basis-HP.** Stages können Bosse an eigene Schwellen der Gegner-Basis binden (`bossTriggers`,
+z. B. 80 %, 50 %, 20 %). Bosse mit gleicher Schwelle erscheinen gemeinsam, ein Treffer über mehrere Schwellen ruft
+alle fälligen Bosse. Beispiele: Dr. Meowenstein bei 70 % und Cyber-Kater-Alpha (Elite) bei 40 % in Stage 4-5,
+die Sternen-Garde 6-3 mit allen früheren Welt-Bossen bei 80/65/50/35/20 %. Stages ohne Trigger behalten den
+bisherigen Auftritt bei 70 %.
+
+**Stage-Regeln** (im Gegner-Radar, in der Kampfvorbereitung und im Kampf sichtbar):
+`MAX_DEPLOY_10` erlaubt höchstens 10 eigene Hunde gleichzeitig auf dem Feld, `NO_UBER` sperrt Ultra-Seltene
+(Deck-Prüfung vor dem Start, gesperrte Slots im Kampf), `FAST_ENEMY_SPAWN` halbiert Wellen- und Spawn-Abstand.
+
+Alte Spielstände bleiben gültig: Neue Stage-IDs werden einfach ergänzt, Welt 4 öffnet sich nach Stage 3-5.
+
+## 3-Sterne-System und Endgame-Kulissen (v7.0, Schritt 2)
+
+Jede Welt lässt sich auf drei Sterne-Stufen spielen. Der Umschalter sitzt in der Weltkarte direkt unter den
+Welt-Reitern. Er zeigt den Fortschritt je Stufe und sperrt Stufen, die noch nicht offen sind.
+
+| Stufe | Freischaltung | Gegner-HP und -Angriff | Erster Sieg auf der Stufe |
+|---|---|---|---|
+| 1★ | sofort (Kampagnen-Kette) | 1× | doppelte XP und Knochen, Schatz sicher |
+| 2★ | alle 5 Stages der Welt auf 1★ | 1,5× | +150 Knochen, 2 Silber- und 1 Gold-Marke |
+| 3★ | alle 5 Stages der Welt auf 2★ | 2,2× | +300 Knochen, 1 Regenbogen-Marke |
+
+Auf 2★ und 3★ beginnt die Stage-Kette in jeder Welt neu bei Stage 1. Jeder Sieg bringt die einfache
+Stage-Belohnung, und der Welt-Schatz kann wie bei jedem Wiederholungs-Sieg gefunden oder verbessert werden.
+Die Stufe skaliert über `starStage()` die Werte `enemyScale` und `bossScale` der Stage, also auch Bosse, Elites
+und Boss-Trigger. Die Knoten der Karte zeigen das beste Ergebnis (☆☆☆ bis ★★★).
+
+Der Fortschritt wird je Stufe gespeichert: `clearedStages` (1★, unverändert für alte Spielstände),
+`clearedStagesStar2` und `clearedStagesStar3`. Fehlen die neuen Listen in einem alten localStorage- oder
+Supabase-Spielstand, starten sie leer.
+
+**Eigene Kampf-Kulissen** (`StageTheme.skyline`):
+
+- `lab` (Welt 4): Laborwand mit Raster, Rohre, flackernde Neonröhren, Klon-Tanks mit schwebenden Katzen-Klonen und Blasen, blinkende Konsolen, Geländer mit Warnstreifen und ein Gitterrost-Boden.
+- `volcano` (Welt 5): zwei Vulkane mit Rauchsäule, Lavaströmen und ausgeworfenen Lavabrocken, Aschewolken, treibende Geisterlichter, aufsteigende Glut, verkohlte Pfähle und ein Ascheboden mit glühenden Rissen.
+- `moon` (Welt 6): dichter Sternenhimmel mit Sternschnuppe, die Erde mit ziehenden Kontinenten, Wolken und Nachtseite, eine Mondbasis mit Glaskuppeln, Funkmast und Satellitenschüssel, Kraterhügel, Leitbaken mit Lauflicht und ein Regolith-Boden mit Kratern.
+
+## Arena-Rache, Live-Ticker und Rudel-Clans (v6.0)
+
+Drei soziale Systeme über Supabase. Ohne Server oder ohne Anmeldung laufen alle drei mit lokalen Demo-Daten.
+
+**Arena-Rache.** Jeder online gewertete Arena-Angriff landet im Kampflog (`arena_battles`), mit dem Deck des
+Angreifers. Im Arena-Menü zeigt der Tab **Verteidigungs-Log** die letzten 20 Angriffe auf den eigenen Zwinger.
+Bei verlorenen Verteidigungen pulsiert **RACHE! (2x Punkte)**: Der Rückkampf läuft gegen genau das gespeicherte
+Angriffs-Deck, ein Sieg bringt +50 statt +25 Arena-Punkte und markiert den Eintrag als gerächt. Offene Rachen
+zeigt der Arena-Knopf im Hauptmenü mit einem roten Ausrufezeichen. Offline greifen jeden Tag neue KI-Rudel an.
+
+**Live-Jubel-Ticker.** Ganz oben im Hauptmenü läuft ein Nachrichtenband mit großen Erfolgen aller Spieler:
+Ultra-Seltene aus Kapseln (regenbogenfarben), True Forms auf Level 20 (gold), besiegte Rudel-Bosse und Welle 15+
+im Dojo. Angemeldete Spieler mit Zwinger-Name schreiben ihre Erfolge in `global_ticker_events`; der Ticker lädt
+die letzten 15 Meldungen und hört per Supabase Realtime (`postgres_changes`, INSERT) auf neue. Offline zeigt er
+Demo-Meldungen und die eigenen Erfolge.
+
+**Rudel-Clans.** Der Knopf **Rudel-Clan** öffnet das Clan-Fenster: offene Rudel suchen (Mitglieder X/20,
+Mindest-Wertung, Truhen-Fortschritt) oder für 500 Goldene Knochen ein eigenes gründen (Name, Kürzel `[TAG]` mit
+3–4 Zeichen, Pfoten-Wappenfarbe). Mitglieder sammeln gemeinsam Wochenpunkte:
+
+| Quelle | Rudel-Punkte |
+|---|---|
+| Kampagnen-Sieg | +50 |
+| Arena-Sieg / Rache-Sieg | +100 / +200 |
+| Dojo-Lauf | Punktestand ÷ 200 (höchstens 1.500) |
+
+Die **Sonntags-Truhe** hat fünf Stufen: 2.500 Punkte (150 🦴 + 1.000 XP), 7.500 (300 🦴 + 2× Bronze),
+15.000 (500 🦴 + 2× Silber), 30.000 (900 🦴 + 1× Gold) und 50.000 (1.500 🦴 für eine 10+1-Ziehung + 1× Regenbogen).
+Sonntags (montags nachträglich für die Vorwoche) öffnet jedes Mitglied mit mindestens 100 eigenen Wochenpunkten
+die erreichte Truhe, einmal pro Woche. Der Schalter **Sonntag simulieren (Test)** im Clan-Fenster öffnet sie sofort.
+Online gilt das Rudel auf dem Server, offline ein lokales Rudel im Spielstand.
+
+**Supabase:** `supabase/social_v6.sql` legt `arena_battles`, `global_ticker_events`, `clans` und `clan_members`
+an, mit RLS, Realtime für den Ticker und den Server-Funktionen `arena_attack`, `clan_create`, `clan_join`,
+`clan_leave`, `clan_add_points` und `clan_claim_chest`. Wertung, Rudel-Punkte und Truhen schreibt das Spiel
+nur über diese Funktionen; der Server prüft Abklingzeiten, Mitgliedschaft und Wochengrenzen.
 
 ## True Form und Hütten-Aufsätze (v5.0, Phase 1)
 
@@ -392,13 +490,17 @@ src/
     daily.ts        7-Tage-Stempelkarte
     arena.ts        Zwinger-Arena: Verteidigungs-Teams, KI-Rudel, Arena-Schauplatz, Wertung
     season.ts       Dojo-Saisons: Saison-ID, Countdown, Wochenregel, Platzierungs-Belohnungen
+    clan.ts         Rudel-Clans: Punkte-Regeln, Sonntags-Truhe, Wochenwechsel, Demo-Rudel
+    ticker.ts       Live-Ticker: Meldungsarten, Texte, Demo-Meldungen
   data/
     stages.ts       3 Welten, 15 Stages (Basis-HP, Wellen, Bosse, Elite, Farbthema, Belohnung),
                     Welt-Schätze und Welt-Boni, Migration alter Stage-IDs, Gegner-Radar
     events.ts       Event-Kalender: Wochenplan, Knochenjagd, Marken-Prüfung, Rudel-Boss-Rotation, Dojo-Boost
   components/
     EventCalendar.tsx  Event-Kalender mit Wochenplan, Event-Kämpfen und Wochentag-Simulation
-    ArenaScreen.tsx Verteidigungs-Team, Gegnersuche und Arena-Rangliste
+    ArenaScreen.tsx Verteidigungs-Team, Gegnersuche, Arena-Rangliste und Verteidigungs-Log mit Rache
+    ClanModal.tsx   Rudel suchen, gründen, Mitglieder, Wochenwertung und Sonntags-Truhe
+    LiveTicker.tsx  Jubel-Ticker im Hauptmenü mit Supabase Realtime
     SeasonScreen.tsx  Saison-Countdown, Wochenregel, Saison-Rangliste, Wochen-Belohnung
     GameScreen.tsx  Canvas, Game-Loop und HUD
     UpgradeScreen.tsx  Upgrade-Menü
@@ -413,12 +515,16 @@ src/
     supabaseClient.ts  Supabase-Client aus den VITE_-Umgebungsvariablen (null im Gast-Modus)
     auth.ts         Anmelden, Registrieren, Abmelden, Sitzung, deutsche Fehlermeldungen
     leaderboard.ts  Bestenliste laden, Rekord hochladen, eigener Rang, KI-Rivalen offline
-    arena.ts        Arena-Teams speichern und suchen, Kampf werten, Arena-Rangliste
+    arena.ts        Arena-Teams speichern und suchen, Angriff werten, Kampflog, Arena-Rangliste
     season.ts       Saison-Rangliste, Saison-Bestwert hochladen, eigener Saison-Platz, Offline-Saison
+    clans.ts        Rudel suchen, gründen, beitreten, verlassen, Punkte melden, Truhe öffnen
+    ticker.ts       Ticker laden, Erfolg melden, Realtime-Abo
   storage.ts        Speicher-Manager: localStorage und Cloud-Spielstand (player_saves)
 supabase/
   setup.sql         Tabelle player_saves mit Row Level Security
   dojo_leaderboard.sql  globale Dojo-Bestenliste mit RLS, Score-Prüfung und Rang-Funktion
+  arena_season.sql  Arena-Teams und wöchentliche Dojo-Saisons
+  social_v6.sql     Kampflog, Live-Ticker mit Realtime, Rudel-Clans und Sonntags-Truhe
 src/App.tsx         Hauptmenü mit Weltkarte, Bildschirmwechsel, XP-Verbuchung, Rekord-Upload
 ```
 

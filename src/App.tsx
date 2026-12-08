@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GachaScreen } from './components/GachaScreen';
 import { BigButton, GameScreen } from './components/GameScreen';
 import { LeaderboardModal, type KennelNameResult } from './components/LeaderboardModal';
 import { PrepScreen } from './components/PrepScreen';
-import { WorldMap, currentStage } from './components/WorldMap';
+import { WorldMap, currentStage, formatMultiplier, stageRewardText } from './components/WorldMap';
 import { UnitIcon } from './components/UnitIcon';
 import { UpgradeScreen } from './components/UpgradeScreen';
 import { TRAIT_INFO, describeAbility } from './game/combat';
@@ -13,14 +13,23 @@ import { pullCapsules, type PullResult } from './game/gacha';
 import {
   activeForm,
   activeForms,
+  addLocalClanPoints,
   applyBattleReward,
   applyDojoReport,
   applyEventReward,
   applyArenaResult,
+  averageDeckLevel,
   battleAttachment,
+  claimClanChest,
   claimSeasonReward,
   computeArenaResult,
   defenseSnapshot,
+  foundLocalClan,
+  isChestClaimed,
+  markAvenged,
+  payClanFounding,
+  setLocalClan,
+  type ClanFounding,
   recordSeasonRun,
   seasonRecordFor,
   setArenaDefense,
@@ -49,10 +58,58 @@ import {
   type UpgradeKey,
 } from './game/progress';
 import { SoundManager } from './game/SoundManager';
-import { stageEnemies, stageTraitShare, stageTraits, type ArenaDef, type StageDef } from './data/stages';
-import { ArenaScreen, DefenseRow } from './components/ArenaScreen';
+import {
+  STAGE_MODIFIERS,
+  STAR_LEVEL_INFO,
+  isDogAllowedInStage,
+  starLabel,
+  starStage,
+  type StarLevel,
+  stageDeckError,
+  stageEnemies,
+  stageTraitShare,
+  stageTraits,
+  type ArenaDef,
+  type StageDef,
+} from './data/stages';
+import { ArenaScreen, DefenseRow, type DefenseLogView } from './components/ArenaScreen';
 import { SeasonScreen, pendingSeasons } from './components/SeasonScreen';
-import { arenaStage, defenseHouseLevel, type ArenaOpponent, type ArenaResult } from './game/arena';
+import { ClanModal, PawCrest } from './components/ClanModal';
+import { LiveTicker } from './components/LiveTicker';
+import {
+  ARENA,
+  arenaStage,
+  defenseHouseLevel,
+  demoDefenseLog,
+  isRevengeOpen,
+  revengeOpponent,
+  type ArenaOpponent,
+  type ArenaResult,
+  type DefenseLogEntry,
+} from './game/arena';
+import {
+  CLAN,
+  chestTierFor,
+  chestWeek,
+  dojoClanPoints,
+  joinDemoClan,
+  localClanDetails,
+  pointsForWeek,
+  type ChestTier,
+  type ClanSummary,
+  type WeeklyPoints,
+} from './game/clan';
+import {
+  crazedBossDraft,
+  dojoWaveDraft,
+  mergeTicker,
+  trueFormDraft,
+  ultraPullDraft,
+  type TickerDraft,
+  type TickerEvent,
+} from './game/ticker';
+import { addClanPoints, fetchMyClanSummary } from './lib/clans';
+import { postTickerEvent } from './lib/ticker';
 import {
   isDogAllowed,
   seasonBonuses,
@@ -61,7 +118,7 @@ import {
   seasonRule,
   type SeasonReward,
 } from './game/season';
-import { recordBattle, saveDefense } from './lib/arena';
+import { arenaAttack, fetchDefenseLog, saveDefense, type AttackOutcome } from './lib/arena';
 import { submitSeasonScore } from './lib/season';
 import type { AttachmentId, DogForm, DogId, EnemyId, WorldNumber } from './game/types';
 import { bestDojoRun, submitDojoScore } from './lib/leaderboard';
@@ -84,7 +141,7 @@ import {
 
 /** Wogegen gekämpft wird: Kampagnen-Stage, Event-Kampf, Dojo, Saison-Dojo oder ein Arena-Gegner. */
 type BattleTarget =
-  | { kind: 'stage'; stage: StageDef }
+  | { kind: 'stage'; stage: StageDef; star: StarLevel }
   | { kind: 'event'; event: EventStageDef }
   | { kind: 'dojo' }
   | { kind: 'season' }
@@ -101,14 +158,14 @@ type Screen =
   | { name: 'battle'; target: BattleTarget };
 
 function targetKey(target: BattleTarget): string {
-  if (target.kind === 'stage') return target.stage.id;
+  if (target.kind === 'stage') return `-star`;
   if (target.kind === 'event') return target.event.id;
-  if (target.kind === 'arena') return `arena-${target.opponent.id}`;
+  if (target.kind === 'arena') return `arena-${target.opponent.id}-${target.opponent.revengeOf ?? 'fight'}`;
   return target.kind;
 }
 
 function targetArena(target: BattleTarget): ArenaDef {
-  if (target.kind === 'stage') return target.stage;
+  if (target.kind === 'stage') return starStage(target.stage, target.star);
   if (target.kind === 'event') return target.event;
   if (target.kind === 'arena') return target.arena;
   return DOJO_ARENA;
@@ -157,6 +214,8 @@ const ENEMY_ORDER: EnemyId[] = [
   'wollmaus',
   'strassenkater',
   'ninjakater',
+  'cyberkater',
+  'samurailuchs',
   'taube',
   'laserdrohne',
   'saugroboter',
@@ -165,6 +224,9 @@ const ENEMY_ORDER: EnemyId[] = [
   'oberkater',
   'drspritze',
   'imperator',
+  'alchemist',
+  'zeppelin',
+  'sphinxgott',
   'crazed_dackel_boss',
   'crazed_mops_boss',
   'crazed_windhund_boss',
@@ -181,6 +243,11 @@ const ENEMY_NOTES: Record<EnemyId, string> = {
   ninjakater: 'Blitzschnell und weicht jedem 3. Treffer aus. Flächenangriffe und Katzen-Konter helfen.',
   laserdrohne: 'Schießt aus großer Höhe und Distanz; getroffene Hunde werden oft langsamer.',
   imperator: 'Endboss. Druckwellen alle 11 Sekunden und ruft regelmäßig Ninja-Kater herbei.',
+  cyberkater: 'Roboter-Katze: extrem schnell und mit Metallpanzer, ohne Krit nur 1 Schaden. Krit-Hunde und Katzen-Konter!',
+  samurailuchs: 'Schlägt mit dem Katana gewaltig zu und lässt sich nie zurückstoßen. Auf Abstand halten und Fernkämpfer schicken.',
+  alchemist: 'Boss. Wirft Gift- und Eisflaschen aus großer Distanz; Eis friert alle Hunde im Spritzbereich 1,5 s ein.',
+  zeppelin: 'Fliegender Boss mit der größten Reichweite. Seine Bomben treffen ganze Gruppen und bremsen sie aus.',
+  sphinxgott: 'Finaler Boss. Druckwelle alle 8 Sekunden; bei 66 % und 33 % HP ruft er Cyber-Kater und Samurai-Luchse.',
   crazed_dackel_boss: 'Wochenend-Boss. Rasend schnell, beißt pausenlos und weicht jedem 4. Treffer aus.',
   crazed_mops_boss: 'Wochenend-Boss. Schubst ganze Hunde-Reihen mit Flächenangriffen zurück. Fernkämpfer helfen.',
   crazed_windhund_boss: 'Wochenend-Boss. Schnellster Gegner im Spiel, weicht jedem 3. Treffer aus. Flächenangriffe!',
@@ -219,6 +286,7 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [mapWorld, setMapWorld] = useState<WorldNumber>(() => currentStage(progressRef.current).world);
+  const [mapStar, setMapStar] = useState<StarLevel>(1);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>({ state: 'idle' });
   const [cloudSync] = useState(() => new CloudSync(setSyncStatus));
   /** Abweichender Cloud-Stand, über den der Spieler noch entscheiden muss. Solange gibt es keinen Upload. */
@@ -366,16 +434,113 @@ export default function App() {
     </div>
   );
 
+  // ---------------------------------------------------------------- Live-Ticker, Rudel und Verteidigungs-Log
+
+  /** Eigene Ticker-Meldungen, die nur lokal laufen (ohne Anmeldung oder wenn der Upload scheitert). */
+  const [ownTicker, setOwnTicker] = useState<TickerEvent[]>([]);
+  const [clanOpen, setClanOpen] = useState(false);
+  /** Test-Schalter „Sonntag simulieren" für die Rudel-Truhe; wird nicht gespeichert. */
+  const [simulateSunday, setSimulateSunday] = useState(false);
+  /** Eigenes Online-Rudel für den Hauptmenü-Knopf; null = in keinem Rudel oder nicht geladen. */
+  const [cloudClan, setCloudClan] = useState<{ clan: ClanSummary; own: WeeklyPoints; weekly: WeeklyPoints } | null>(null);
+  /** Echte Angriffe aus dem Kampflog; null, solange nicht geladen. */
+  const [remoteLog, setRemoteLog] = useState<DefenseLogEntry[] | null>(null);
+  const [remoteLogFailed, setRemoteLogFailed] = useState(false);
+
+  /** Meldet einen großen Erfolg im Ticker: online für alle, sonst nur im eigenen Ticker. */
+  const publishTicker = useCallback((draft: TickerDraft | null) => {
+    if (!draft) return;
+    const current = progressRef.current;
+    const user = accountRef.current;
+    const local: TickerEvent = {
+      id: `local-${Date.now()}-${draft.kind}`,
+      name: current.kennelName || 'Du',
+      ...draft,
+      createdAt: new Date().toISOString(),
+    };
+    const showLocally = () => setOwnTicker((list) => mergeTicker(list, [local]));
+    if (isCloudConfigured && user && current.kennelName) {
+      void postTickerEvent(user.id, current.kennelName, draft).catch(showLocally);
+    } else {
+      showLocally();
+    }
+  }, []);
+
+  const refreshClan = useCallback(() => {
+    const user = accountRef.current;
+    if (!isCloudConfigured || !user) {
+      setCloudClan(null);
+      return;
+    }
+    void fetchMyClanSummary(user.id, new Date())
+      .then((summary) => {
+        if (accountRef.current?.id === user.id) setCloudClan(summary);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const refreshDefenseLog = useCallback(() => {
+    const user = accountRef.current;
+    if (!isCloudConfigured || !user) {
+      setRemoteLog(null);
+      setRemoteLogFailed(false);
+      return;
+    }
+    void fetchDefenseLog(user.id)
+      .then((entries) => {
+        if (accountRef.current?.id !== user.id) return;
+        setRemoteLog(entries);
+        setRemoteLogFailed(false);
+      })
+      .catch(() => {
+        if (accountRef.current?.id === user.id) setRemoteLogFailed(true);
+      });
+  }, []);
+
+  /**
+   * Rudel-Punkte aus Kampagne und Dojo: angemeldet meldet der Server sie dem Online-Rudel,
+   * sonst landen sie im lokalen Rudel des Spielstands. Liefert den (ggf. ergänzten) Spielstand.
+   */
+  const withClanPoints = useCallback(
+    (next: Progress, source: 'campaign' | 'dojo', value: number, points: number): Progress => {
+      if (points <= 0) return next;
+      if (isCloudConfigured && accountRef.current) {
+        void addClanPoints(source, value)
+          .then(() => refreshClan())
+          .catch(() => undefined);
+        return next;
+      }
+      return addLocalClanPoints(next, points, new Date());
+    },
+    [refreshClan],
+  );
+
+  // Bei An- und Abmeldung: Rudel und Kampflog des Kontos laden.
+  const accountId = account?.id ?? null;
+  useEffect(() => {
+    refreshClan();
+    refreshDefenseLog();
+  }, [accountId, refreshClan, refreshDefenseLog]);
+
+  // Zurück im Hauptmenü oder in der Arena: neue Angriffe und Punkte nachladen.
+  useEffect(() => {
+    if (screen.name === 'map' || screen.name === 'arena') {
+      refreshDefenseLog();
+      refreshClan();
+    }
+  }, [screen.name, refreshClan, refreshDefenseLog]);
+
   const handleBattleEnd = useCallback(
-    (stage: StageDef, won: boolean, enemyBaseHpRatio: number): BattleReward => {
+    (stage: StageDef, star: StarLevel, won: boolean, enemyBaseHpRatio: number): BattleReward => {
       const current = progressRef.current;
-      const reward = computeBattleReward(current, stage, won, enemyBaseHpRatio);
-      const next = applyBattleReward(current, stage.id, won, reward);
+      const reward = computeBattleReward(current, stage, won, enemyBaseHpRatio, Math.random, star);
+      let next = applyBattleReward(current, stage.id, won, reward, star);
+      if (won) next = withClanPoints(next, 'campaign', 0, CLAN.campaignWin);
       commit(next);
       if (won) syncCloud(next);
       return reward;
     },
-    [commit, syncCloud],
+    [commit, syncCloud, withClanPoints],
   );
 
   const handleEventEnd = useCallback(
@@ -386,9 +551,10 @@ export default function App() {
       commit(next);
       if (won) syncCloud(next);
       if (reward.unlockedDog) sound.capsuleOpen('ultra');
+      if (won && event.kind === 'crazedBoss' && event.boss) publishTicker(crazedBossDraft(ENEMIES[event.boss].name));
       return reward;
     },
-    [commit, sound, syncCloud],
+    [commit, sound, syncCloud, publishTicker],
   );
 
   // ---------------------------------------------------------------- Zwinger-Arena
@@ -410,31 +576,49 @@ export default function App() {
   );
 
   /**
-   * Wertet einen Arena-Kampf: angemeldet über den Server (der Server lehnt ab, wenn kein Team hochgeladen ist),
-   * sonst lokal. Danach wird das eigene Team mit den aktuellen Leveln neu hochgeladen.
+   * Wertet einen Arena-Kampf: angemeldet über den Server (Kampflog, Rache und Rudel-Punkte inklusive;
+   * der Server lehnt ab, wenn kein Team hochgeladen ist), sonst lokal mit Demo-Log und lokalem Rudel.
+   * Danach wird das eigene Team mit den aktuellen Leveln neu hochgeladen.
    */
   const handleArenaEnd = useCallback(
     async (opponent: ArenaOpponent, won: boolean): Promise<ArenaResult> => {
-      let serverRating: number | null = null;
+      const revengeOf = opponent.revengeOf ?? null;
+      const revenge = revengeOf !== null;
+      const demoRevenge = revenge && opponent.ai;
       const current = accountRef.current;
+      let outcome: AttackOutcome | null = null;
       if (isCloudConfigured && current) {
         try {
-          serverRating = await recordBattle(won);
+          const attacker = progressRef.current;
+          outcome = await arenaAttack(
+            opponent.ai ? null : opponent.id,
+            won,
+            defenseSnapshot(attacker, attacker.deck),
+            demoRevenge ? null : revengeOf,
+          );
         } catch {
-          serverRating = null;
+          outcome = null;
         }
       }
       const latest = progressRef.current;
-      const result = computeArenaResult(latest, opponent.rating, won, serverRating);
-      const next = applyArenaResult(latest, result);
+      const localClanPoints = won && !outcome && !(isCloudConfigured && current) ? (revenge ? CLAN.revengeWin : CLAN.arenaWin) : 0;
+      const clanPoints = outcome ? outcome.clanPoints : latest.localClan ? localClanPoints : 0;
+      const result = computeArenaResult(latest, opponent.rating, won, outcome?.rating ?? null, revenge, clanPoints);
+      let next = applyArenaResult(latest, result);
+      if (localClanPoints > 0) next = addLocalClanPoints(next, localClanPoints, new Date());
+      if (demoRevenge && won && revengeOf) next = markAvenged(next, revengeOf);
       commit(next);
       syncCloud(next);
-      if (serverRating !== null && current && next.kennelName && next.arenaDefense.length > 0) {
+      if (outcome && current && next.kennelName && next.arenaDefense.length > 0) {
         void saveDefense(current.id, next.kennelName, defenseSnapshot(next)).catch(() => undefined);
+      }
+      if (outcome) {
+        refreshDefenseLog();
+        refreshClan();
       }
       return result;
     },
-    [commit, syncCloud],
+    [commit, syncCloud, refreshDefenseLog, refreshClan],
   );
 
   // ---------------------------------------------------------------- Dojo-Saisons
@@ -451,6 +635,58 @@ export default function App() {
     [commit, sound, syncCloud],
   );
 
+  // ---------------------------------------------------------------- Rudel-Clans
+
+  const handleFoundLocalClan = useCallback(
+    (founding: ClanFounding): string | null => {
+      const next = foundLocalClan(progressRef.current, founding, new Date(), `own-${Date.now()}`);
+      if (!next) return `Gründen nicht möglich. Prüfe Name, Kürzel und ob du ${CLAN.foundingCost} Goldene Knochen hast.`;
+      sound.unlock();
+      sound.handle({ type: 'upgrade' });
+      commit(next);
+      syncCloud(next);
+      return null;
+    },
+    [commit, sound, syncCloud],
+  );
+
+  const handlePayClanFounding = useCallback(() => {
+    const next = payClanFounding(progressRef.current);
+    if (!next) return;
+    sound.unlock();
+    sound.handle({ type: 'upgrade' });
+    commit(next);
+    syncCloud(next);
+  }, [commit, sound, syncCloud]);
+
+  const handleJoinLocalClan = useCallback(
+    (clan: ClanSummary) => {
+      const next = setLocalClan(progressRef.current, joinDemoClan(clan, new Date()));
+      commit(next);
+      syncCloud(next);
+    },
+    [commit, syncCloud],
+  );
+
+  const handleLeaveLocalClan = useCallback(() => {
+    const next = setLocalClan(progressRef.current, null);
+    commit(next);
+    syncCloud(next);
+  }, [commit, syncCloud]);
+
+  const handleClaimClanChest = useCallback(
+    (week: string, tier: ChestTier): boolean => {
+      const next = claimClanChest(progressRef.current, week, tier);
+      if (!next) return false;
+      sound.unlock();
+      sound.capsuleOpen(tier >= 4 ? 'ultra' : 'super');
+      commit(next);
+      syncCloud(next);
+      return true;
+    },
+    [commit, sound, syncCloud],
+  );
+
   const handleDojoEnd = useCallback(
     (score: number, wave: number, season = false): DojoReport => {
       const current = progressRef.current;
@@ -462,7 +698,7 @@ export default function App() {
         new Date().toISOString(),
         dojoBoneFactor(eventDayRef.current),
       );
-      let next = applyDojoReport(current, report);
+      let next = withClanPoints(applyDojoReport(current, report), 'dojo', report.score, dojoClanPoints(report.score));
       if (season) {
         const record = { season: seasonId(new Date()), score: report.score, wave, deck: [...current.deck] };
         next = recordSeasonRun(next, record);
@@ -478,9 +714,10 @@ export default function App() {
       // Neuer persönlicher Rekord: automatisch in die globale Bestenliste. Scheitert der Upload,
       // holt ihn das nächste Öffnen der Bestenliste nach.
       if (report.newHighscore) void uploadBestScore(next).catch(() => undefined);
+      publishTicker(dojoWaveDraft(wave));
       return report;
     },
-    [commit, syncCloud, uploadBestScore],
+    [commit, syncCloud, uploadBestScore, withClanPoints, publishTicker],
   );
 
   const handleSetKennelName = useCallback(
@@ -527,9 +764,10 @@ export default function App() {
         sound.capsuleOpen('ultra');
         commit(next);
         syncCloud(next);
+        publishTicker(trueFormDraft(id, totalDogLevel(next, id)));
       }
     },
-    [commit, sound, syncCloud],
+    [commit, sound, syncCloud, publishTicker],
   );
 
   const handleUpgradeAttachment = useCallback(
@@ -582,9 +820,10 @@ export default function App() {
       // Sofort speichern, damit bezahlte Kapseln nie verloren gehen.
       commit(outcome.progress);
       syncCloud(outcome.progress);
+      publishTicker(ultraPullDraft(outcome.results.map((result) => result.id)));
       return outcome.results;
     },
-    [commit, syncCloud],
+    [commit, syncCloud, publishTicker],
   );
 
   const handleRedeem = useCallback(
@@ -609,6 +848,33 @@ export default function App() {
     />
   );
 
+  // Verteidigungs-Log: angemeldet echte Angriffe aus Supabase, sonst Demo-Angriffe von KI-Rudeln.
+  const cloudUser = isCloudConfigured && account !== null;
+  const { arenaDefense, arenaRating, arenaAvenged } = progress;
+  const deckLevel = averageDeckLevel(progress);
+  const demoLogEntries = useMemo(() => {
+    if (arenaDefense.length === 0) return [];
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return demoDefenseLog(today, start, arenaRating, deckLevel, arenaAvenged);
+  }, [today, arenaDefense, arenaRating, deckLevel, arenaAvenged]);
+  const defenseLog: DefenseLogView | null =
+    cloudUser && !remoteLogFailed
+      ? remoteLog === null
+        ? null
+        : { entries: remoteLog, demo: false, note: null, canLogin: false }
+      : {
+          entries: demoLogEntries,
+          demo: true,
+          canLogin: isCloudConfigured && !account,
+          note: !isCloudConfigured
+            ? 'Offline-Modus: Demo-Angriffe von KI-Rudeln, jeden Tag neue.'
+            : account
+              ? 'Das Kampflog ist gerade nicht erreichbar, du siehst Demo-Angriffe.'
+              : 'Demo-Angriffe von KI-Rudeln. Melde dich an, um echte Angriffe auf deinen Zwinger zu sehen.',
+        };
+  const openRevenges = defenseLog ? defenseLog.entries.filter(isRevengeOpen).length : 0;
+
   if (screen.name === 'battle') {
     const target = screen.target;
     const home = targetHome(target);
@@ -628,7 +894,7 @@ export default function App() {
           attachment={battleAttachment(progress)}
           arenaDefense={target.kind === 'arena' ? target.opponent.defense : undefined}
           onBattleEnd={(won, ratio) => {
-            if (target.kind === 'stage') return handleBattleEnd(target.stage, won, ratio);
+            if (target.kind === 'stage') return handleBattleEnd(target.stage, target.star, won, ratio);
             if (target.kind === 'event') return handleEventEnd(target.event, won, ratio);
             return NO_REWARD;
           }}
@@ -652,12 +918,15 @@ export default function App() {
     let info: string;
     let startLabel = 'Kampf starten';
     if (target.kind === 'stage') {
-      const { stage } = target;
-      title = `Stage ${stage.world}-${stage.number} · ${stage.name}`;
-      subtitle = stage.subtitle;
-      info = progress.clearedStages.includes(stage.id)
-        ? `Sieg: ⭐ ${stage.xpReward} XP · 🦴 ${stage.boneReward}`
-        : `Erster Sieg: ⭐ ${stage.xpReward * 2} XP · 🦴 ${stage.boneReward * 2}`;
+      const { stage, star } = target;
+      title = `Stage ${stage.world}-${stage.number} ${starLabel(star)} · ${stage.name}`;
+      subtitle =
+        star === 1
+          ? stage.subtitle
+          : `${stage.subtitle} Auf ${star}★ haben alle Gegner ${formatMultiplier(STAR_LEVEL_INFO[star].enemyMultiplier)} HP und Angriff.`;
+      info = stageRewardText(progress, stage, star);
+      const rules = (stage.modifiers ?? []).map((modifier) => `${STAGE_MODIFIERS[modifier].icon} ${STAGE_MODIFIERS[modifier].label}`);
+      if (rules.length > 0) info += ` · Regeln: ${rules.join(', ')}`;
     } else if (target.kind === 'event') {
       const { event } = target;
       title = `${EVENT_INFO[event.kind].icon} ${event.name}`;
@@ -672,11 +941,17 @@ export default function App() {
       info = `Sieg: ⭐ ${event.xpReward} XP · 🦴 ${event.boneReward}${tagText ? ` · 🏷️ ${tagText}` : ''}${unlock}`;
     } else if (target.kind === 'arena') {
       const { opponent } = target;
-      title = `⚔️ Arena gegen ${opponent.name}`;
-      subtitle = `${opponent.ai ? 'KI-Rudel' : 'Verteidigungs-Team eines Spielers'} mit Hütten-Stufe ${defenseHouseLevel(
-        opponent.defense,
-      )}. Die gegnerische Hütte schickt ihre Hunde der Reihe nach, sobald sie genug Leckerlis hat.`;
-      info = `🏆 ${progress.arenaRating} gegen ${opponent.rating} · Sieg +25, Niederlage −15`;
+      const houseLevel = defenseHouseLevel(opponent.defense);
+      if (opponent.revengeOf) {
+        title = `💢 Rache an ${opponent.name}`;
+        subtitle = `${opponent.name} hat deinen Zwinger erobert. Jetzt schickt seine Hütte (Stufe ${houseLevel}) genau das Angriffs-Deck von damals los.`;
+        info = `🏆 ${progress.arenaRating} gegen ${opponent.rating} · Rache-Sieg +${ARENA.revengeRating}, Niederlage −${ARENA.lossRating}`;
+        startLabel = 'Rache nehmen!';
+      } else {
+        title = `⚔️ Arena gegen ${opponent.name}`;
+        subtitle = `${opponent.ai ? 'KI-Rudel' : 'Verteidigungs-Team eines Spielers'} mit Hütten-Stufe ${houseLevel}. Die gegnerische Hütte schickt ihre Hunde der Reihe nach, sobald sie genug Leckerlis hat.`;
+        info = `🏆 ${progress.arenaRating} gegen ${opponent.rating} · Sieg +${ARENA.winRating}, Niederlage −${ARENA.lossRating}`;
+      }
     } else if (target.kind === 'season') {
       title = `🏆 Saison-Dojo ${seasonId(new Date())}`;
       subtitle = `Regel ${rule.id}: ${rule.name}. ${rule.description}`;
@@ -717,8 +992,20 @@ export default function App() {
               </section>
             ) : undefined
           }
-          blockedReason={target.kind === 'season' ? seasonDeckError(rule, progress.deck, forms) : null}
-          eligible={target.kind === 'season' ? (id) => isDogAllowed(rule, id, forms[id]) : undefined}
+          blockedReason={
+            target.kind === 'season'
+              ? seasonDeckError(rule, progress.deck, forms)
+              : target.kind === 'stage'
+                ? stageDeckError(target.stage, progress.deck)
+                : null
+          }
+          eligible={
+            target.kind === 'season'
+              ? (id) => isDogAllowed(rule, id, forms[id])
+              : target.kind === 'stage' && target.stage.modifiers?.includes('NO_UBER')
+                ? (id) => isDogAllowedInStage(target.stage, id)
+                : undefined
+          }
           backLabel={home.label}
           info={info}
           startLabel={startLabel}
@@ -763,6 +1050,12 @@ export default function App() {
           onChallenge={(opponent) =>
             setScreen({ name: 'prep', target: { kind: 'arena', opponent, arena: arenaStage(opponent) } })
           }
+          defenseLog={defenseLog}
+          onReloadLog={refreshDefenseLog}
+          onRevenge={(entry) => {
+            const opponent = revengeOpponent(entry);
+            setScreen({ name: 'prep', target: { kind: 'arena', opponent, arena: arenaStage(opponent) } });
+          }}
           onRequestLogin={() => setAuthOpen(true)}
           onBack={() => setScreen({ name: 'map' })}
         />
@@ -846,6 +1139,22 @@ export default function App() {
   const missingDogs = DOG_ORDER.filter((id) => DOGS[id].rarity !== 'exclusive' && DOGS[id].rarity !== 'crazed' && !progress.owned.includes(id)).length;
   const dailyReady = canClaimDaily(progress, today);
   const seasonRewardReady = pendingSeasons(progress, new Date()).length > 0;
+  // Rudel-Knopf: online das Server-Rudel, sonst das lokale; Badge, wenn die Sonntags-Truhe bereitsteht.
+  const localClanView = !cloudUser && progress.localClan
+    ? localClanDetails(progress.localClan, progress.kennelName || 'Du', new Date(), simulateSunday)
+    : null;
+  const clanView = cloudUser
+    ? cloudClan
+    : localClanView
+      ? { clan: localClanView, weekly: localClanView.weekly, own: localClanView.ownWeekly }
+      : null;
+  const clanChestWeek = chestWeek(new Date(), simulateSunday);
+  const clanChestReady =
+    clanView !== null &&
+    clanChestWeek !== null &&
+    !isChestClaimed(progress, clanChestWeek) &&
+    chestTierFor(pointsForWeek(clanView.weekly, clanChestWeek)) > 0 &&
+    pointsForWeek(clanView.own, clanChestWeek) >= CLAN.minOwnPoints;
   const cloudLabel = account
     ? syncStatus.state === 'syncing'
       ? '☁️ Synchronisiere …'
@@ -858,6 +1167,7 @@ export default function App() {
 
   return (
     <main className="flex min-h-screen flex-col items-center gap-5 bg-amber-50 p-4 text-stone-900 sm:p-6">
+      <LiveTicker online={isCloudConfigured} localEvents={ownTicker} />
       <div className="-mb-3 flex w-full items-center justify-between gap-2">
         <button
           type="button"
@@ -906,6 +1216,26 @@ export default function App() {
           kennelName={progress.kennelName}
           onSetKennelName={handleSetKennelName}
           onClose={() => setAuthOpen(false)}
+        />
+      )}
+      {clanOpen && !conflict && (
+        <ClanModal
+          progress={progress}
+          account={account}
+          online={isCloudConfigured}
+          simulateSunday={simulateSunday}
+          onSimulateSunday={setSimulateSunday}
+          onRequestLogin={() => {
+            setClanOpen(false);
+            setAuthOpen(true);
+          }}
+          onFoundLocal={handleFoundLocalClan}
+          onPayFounding={handlePayClanFounding}
+          onJoinLocal={handleJoinLocalClan}
+          onLeaveLocal={handleLeaveLocalClan}
+          onClaimChest={handleClaimClanChest}
+          onChanged={refreshClan}
+          onClose={() => setClanOpen(false)}
         />
       )}
       {leaderboardOpen && !conflict && (
@@ -962,15 +1292,49 @@ export default function App() {
         <button
           type="button"
           onClick={() => setScreen({ name: 'arena' })}
-          className="flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-orange-400 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
+          aria-label={openRevenges > 0 ? `Zwinger-Arena, ${openRevenges} offene Rache` : 'Zwinger-Arena'}
+          className="relative flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-orange-400 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
         >
           <span className="text-2xl" aria-hidden>
             ⚔️
           </span>
           <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
             <span className="block text-lg">Zwinger-Arena</span>
-            <span className="block text-xs tabular-nums">🏆 {progress.arenaRating} Arena-Punkte</span>
+            <span className="block text-xs tabular-nums">
+              {openRevenges > 0 ? `💢 ${openRevenges}× Rache offen` : `🏆 ${progress.arenaRating} Arena-Punkte`}
+            </span>
           </span>
+          {openRevenges > 0 && (
+            <span className="absolute -right-2 -top-2 grid h-6 w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-xs font-black text-white">
+              !
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setClanOpen(true)}
+          className="relative flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-emerald-500 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
+        >
+          {clanView ? (
+            <PawCrest color={clanView.clan.color} size="h-9 w-9 text-base" />
+          ) : (
+            <span className="text-2xl" aria-hidden>
+              🐾
+            </span>
+          )}
+          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+            <span className="block text-lg">Rudel-Clan</span>
+            <span className="block text-xs tabular-nums">
+              {clanView
+                ? `[${clanView.clan.tag}] · ${pointsForWeek(clanView.weekly, seasonId(new Date())).toLocaleString('de-DE')} Rudel-Punkte`
+                : 'Beitreten oder gründen'}
+            </span>
+          </span>
+          {clanChestReady && (
+            <span className="absolute -right-2 -top-2 grid h-6 w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-xs font-black text-white">
+              !
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -999,7 +1363,9 @@ export default function App() {
         progress={progress}
         world={mapWorld}
         onWorldChange={setMapWorld}
-        onPrepare={(stage) => setScreen({ name: 'prep', target: { kind: 'stage', stage } })}
+        star={mapStar}
+        onStarChange={setMapStar}
+        onPrepare={(stage, star) => setScreen({ name: 'prep', target: { kind: 'stage', stage, star } })}
       />
 
       {/* Hundeschul-Dojo: 3-Minuten-Endlosmodus */}

@@ -21,6 +21,23 @@ const RIVAL_HOUSE: HouseColors = { walls: '#9c88d6', planks: '#7b68b8', roof: '#
 /** So weit ragen die Hintergrund-Ebenen über den Rand, damit beim Wackeln keine Lücken entstehen. */
 const BLEED = 40;
 
+/** Kontinente der Erde als Ellipsen [x auf dem Band, y, Radius x, Radius y, Drehung], in Erd-Radien. */
+const EARTH_CONTINENTS: ReadonlyArray<readonly [number, number, number, number, number]> = [
+  [0.3, -0.3, 0.45, 0.3, 0.4],
+  [0.9, 0.25, 0.3, 0.5, -0.3],
+  [1.9, -0.1, 0.55, 0.35, 0.2],
+  [2.6, 0.45, 0.25, 0.2, 0],
+  [3.3, -0.45, 0.35, 0.22, -0.5],
+];
+
+/** Wolkenbänder der Erde [x auf dem Band, y, Länge], in Erd-Radien. */
+const EARTH_CLOUDS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.2, 0.1, 0.5],
+  [1.2, -0.55, 0.4],
+  [2.1, 0.6, 0.6],
+  [3.0, -0.15, 0.35],
+];
+
 /** Feste Risslinien (lokale Koordinaten der Basis), von oben nach unten aufgedeckt, je tiefer die HP fallen. */
 const CRACKS: ReadonlyArray<ReadonlyArray<[number, number]>> = [
   [
@@ -158,6 +175,19 @@ export class Renderer {
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, width, groundY + 20);
 
+    // Die Endgame-Welten haben eigene Szenen statt Wolken, Hügeln und Gartenzaun.
+    switch (this.theme.skyline) {
+      case 'lab':
+        this.drawLabBackdrop(camX, camY);
+        return;
+      case 'volcano':
+        this.drawVolcanoBackdrop(camX, camY);
+        return;
+      case 'moon':
+        this.drawMoonBackdrop(camX, camY);
+        return;
+    }
+
     const time = this.theme.time;
     this.layer(camX, camY, 0.05, () => {
       if (time === 'night') this.drawNightSky();
@@ -240,6 +270,650 @@ export class Renderer {
       }
       ctx.fillRect(-BLEED, groundY - 24, width + BLEED * 2, 5);
     });
+  }
+
+  // ---------------------------------------------------------------- Welt 4: Cyber-Labor
+
+  /** Laborwand mit Raster, Rohre und flackernde Neonröhren, leuchtende Klon-Tanks, Konsolen und ein Warngeländer. */
+  private drawLabBackdrop(camX: number, camY: number): void {
+    const ctx = this.ctx;
+    const { width, groundY } = WORLD;
+
+    this.layer(camX, camY, 0.05, () => {
+      ctx.strokeStyle = 'rgba(102,217,232,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = -BLEED; x <= width + BLEED; x += 40) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, groundY);
+      }
+      for (let y = 20; y < groundY; y += 40) {
+        ctx.moveTo(-BLEED, y);
+        ctx.lineTo(width + BLEED, y);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      for (let x = 80 - BLEED; x <= width + BLEED; x += 240) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, groundY);
+      }
+      ctx.stroke();
+    });
+
+    this.layer(camX, camY, 0.15, () => {
+      this.drawPipe(-BLEED, 24, width + BLEED * 2, 12, '#495057');
+      this.drawPipe(-BLEED, 48, width + BLEED * 2, 7, '#343a40');
+      for (const x of [260, 760]) this.drawPipe(x, 24, 10, 140, '#3d4449');
+      const tubes: ReadonlyArray<[number, string]> = [
+        [60, '#66d9e8'],
+        [400, '#da77f2'],
+        [720, '#66d9e8'],
+        [1040, '#69db7c'],
+      ];
+      tubes.forEach(([x, color], index) => {
+        const flicker = Math.sin(this.time * 11 + index * 2.3) > -0.92 ? 1 : 0.3;
+        ctx.fillStyle = `rgba(102,217,232,${0.05 * flicker})`;
+        ctx.beginPath();
+        ctx.moveTo(x, 80);
+        ctx.lineTo(x + 110, 80);
+        ctx.lineTo(x + 160, groundY);
+        ctx.lineTo(x - 50, groundY);
+        ctx.closePath();
+        ctx.fill();
+        ctx.save();
+        ctx.globalAlpha = flicker;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 16;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x, 76);
+        ctx.lineTo(x + 110, 76);
+        ctx.stroke();
+        ctx.restore();
+      });
+    });
+
+    this.layer(camX, camY, 0.3, () => {
+      [140, 390, 640, 890, 1110].forEach((x, index) => this.drawCloneTank(x, groundY - 34, index));
+    });
+
+    // Konsolen mit Blinklichtern und Messkurven statt Hügeln
+    this.layer(camX, camY, 0.4, () => {
+      const lights = ['#ff6b6b', '#69db7c', '#ffd43b'];
+      for (let x = -BLEED, i = 0; x < width + BLEED; i++) {
+        const w = 70 + ((i * 31) % 50);
+        const h = 26 + ((i * 17) % 22);
+        const top = groundY - h;
+        ctx.fillStyle = this.theme.hills;
+        ctx.fillRect(x, top, w, h + 10);
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.fillRect(x, top, w, 4);
+        lights.forEach((color, light) => {
+          const on = Math.sin(this.time * (2 + light) + i * 1.7 + light) > 0;
+          ctx.fillStyle = on ? color : 'rgba(255,255,255,0.12)';
+          ctx.fillRect(x + 10 + light * 12, top + 10, 6, 4);
+        });
+        if (w > 95) {
+          ctx.fillStyle = '#061a22';
+          ctx.fillRect(x + w - 42, top + 7, 32, 15);
+          ctx.strokeStyle = '#69db7c';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let s = 0; s <= 28; s += 2) {
+            const y = top + 14 + Math.sin(s * 0.5 + this.time * 4 + i) * 4;
+            if (s === 0) ctx.moveTo(x + w - 40 + s, y);
+            else ctx.lineTo(x + w - 40 + s, y);
+          }
+          ctx.stroke();
+        }
+        x += w + 8;
+      }
+    });
+
+    // Metallgeländer mit gelb-schwarzen Warnstreifen
+    this.layer(camX, camY, 0.75, () => {
+      ctx.fillStyle = '#868e96';
+      for (let x = 10 - BLEED; x < width + BLEED; x += 60) ctx.fillRect(x, groundY - 36, 4, 36);
+      ctx.fillRect(-BLEED, groundY - 38, width + BLEED * 2, 4);
+      ctx.fillRect(-BLEED, groundY - 22, width + BLEED * 2, 2);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-BLEED, groundY - 18, width + BLEED * 2, 8);
+      ctx.clip();
+      ctx.fillStyle = '#fcc419';
+      ctx.fillRect(-BLEED, groundY - 18, width + BLEED * 2, 8);
+      ctx.fillStyle = '#212529';
+      for (let x = -BLEED; x < width + BLEED; x += 20) {
+        ctx.beginPath();
+        ctx.moveTo(x, groundY - 10);
+        ctx.lineTo(x + 8, groundY - 18);
+        ctx.lineTo(x + 16, groundY - 18);
+        ctx.lineTo(x + 8, groundY - 10);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
+  /** Rohrstück mit Glanzlicht und Muffen; liegend oder stehend je nach Seitenverhältnis. */
+  private drawPipe(x: number, y: number, w: number, h: number, color: string): void {
+    const ctx = this.ctx;
+    const horizontal = w >= h;
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    if (horizontal) ctx.fillRect(x, y + 2, w, Math.max(1, h * 0.25));
+    else ctx.fillRect(x + 2, y, Math.max(1, w * 0.25), h);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    if (horizontal) for (let jx = x + 40; jx < x + w; jx += 90) ctx.fillRect(jx, y - 2, 6, h + 4);
+    else for (let jy = y + 30; jy < y + h; jy += 60) ctx.fillRect(x - 2, jy, w + 4, 6);
+  }
+
+  /** Glastank mit leuchtender Nährlösung, schwebendem Katzen-Klon und aufsteigenden Blasen. */
+  private drawCloneTank(x: number, base: number, index: number): void {
+    const ctx = this.ctx;
+    const w = 54;
+    const h = 140;
+    const top = base - h;
+    const glow = ctx.createRadialGradient(x, base - h / 2, 10, x, base - h / 2, 90);
+    glow.addColorStop(0, 'rgba(59,201,219,0.28)');
+    glow.addColorStop(1, 'rgba(59,201,219,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(x - 90, top - 30, 180, h + 60);
+
+    ctx.strokeStyle = '#343a40';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, 55);
+    ctx.stroke();
+
+    const liquid = ctx.createLinearGradient(x - w / 2, 0, x + w / 2, 0);
+    liquid.addColorStop(0, 'rgba(21,170,191,0.55)');
+    liquid.addColorStop(0.5, 'rgba(153,233,242,0.6)');
+    liquid.addColorStop(1, 'rgba(21,170,191,0.55)');
+    ctx.fillStyle = liquid;
+    ctx.fillRect(x - w / 2, top + 8, w, h - 16);
+
+    const shadow = 'rgba(8,40,52,0.7)';
+    const cy = base - h / 2 + Math.sin(this.time * 1.3 + index) * 4;
+    ctx.fillStyle = shadow;
+    ctx.beginPath();
+    ctx.ellipse(x, cy + 14, 13, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, cy - 14, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x - 10, cy - 19);
+    ctx.lineTo(x - 7, cy - 31);
+    ctx.lineTo(x - 2, cy - 23);
+    ctx.closePath();
+    ctx.moveTo(x + 10, cy - 19);
+    ctx.lineTo(x + 7, cy - 31);
+    ctx.lineTo(x + 2, cy - 23);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = shadow;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + 10, cy + 30);
+    ctx.quadraticCurveTo(x + 24, cy + 20 + Math.sin(this.time * 2 + index) * 4, x + 18, cy + 4);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(230,252,255,0.75)';
+    for (let b = 0; b < 6; b++) {
+      const rise = (this.time * (18 + b * 4) + b * 37 + index * 50) % (h - 24);
+      const bx = x - w / 2 + 8 + ((b * 13 + index * 7) % (w - 16)) + Math.sin(this.time * 3 + b) * 2;
+      ctx.beginPath();
+      ctx.arc(bx, base - 12 - rise, 1.5 + (b % 3), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(x - w / 2 + 6, top + 12, 5, h - 24);
+
+    ctx.fillStyle = '#495057';
+    ctx.strokeStyle = '#212529';
+    ctx.lineWidth = 2;
+    ctx.fillRect(x - w / 2 - 5, top, w + 10, 12);
+    ctx.strokeRect(x - w / 2 - 5, top, w + 10, 12);
+    ctx.fillRect(x - w / 2 - 7, base - 10, w + 14, 14);
+    ctx.strokeRect(x - w / 2 - 7, base - 10, w + 14, 14);
+    ctx.fillStyle = Math.sin(this.time * 2 + index) > 0 ? '#69db7c' : '#2b8a3e';
+    ctx.fillRect(x - 3, base - 6, 6, 4);
+  }
+
+  // ---------------------------------------------------------------- Welt 5: Vulkan & Geister-Schlucht
+
+  /** Glühender Horizont, zwei Vulkane mit Ausbruch, Aschewolken, Geisterlichter, Glut und verkohlte Pfähle. */
+  private drawVolcanoBackdrop(camX: number, camY: number): void {
+    const ctx = this.ctx;
+    const { width, groundY } = WORLD;
+
+    this.layer(camX, camY, 0.03, () => {
+      const glow = ctx.createRadialGradient(780, groundY, 40, 780, groundY, 520);
+      glow.addColorStop(0, 'rgba(255,146,43,0.45)');
+      glow.addColorStop(1, 'rgba(255,146,43,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(-BLEED, 0, width + BLEED * 2, groundY + 20);
+    });
+    this.layer(camX, camY, 0.08, () => this.drawVolcano(230, 150, 0.55, 'rgba(60,18,12,0.7)', 1));
+    this.layer(camX, camY, 0.1, () => {
+      this.drawClouds(
+        [
+          [80, 46, 0.8],
+          [420, 30, 0.7],
+          [760, 54, 0.9],
+          [1080, 36, 0.6],
+        ],
+        4,
+        'rgba(52,34,30,0.55)',
+      );
+    });
+    this.layer(camX, camY, 0.2, () => this.drawVolcano(780, 250, 1, '#2b0f0a', 0));
+    this.layer(camX, camY, 0.3, () => {
+      for (let i = 0; i < 4; i++) this.drawGhostWisp(i);
+    });
+
+    // Felsgrat mit glühenden Lavaspalten
+    this.layer(camX, camY, 0.4, () => {
+      const points: Array<[number, number]> = [];
+      for (let x = -BLEED, i = 0; x <= width + BLEED; x += 24, i++) {
+        points.push([x, groundY - 40 - Math.sin(x * 0.007) * 22 - ((i * 37) % 3) * 6]);
+      }
+      ctx.fillStyle = this.theme.hills;
+      ctx.beginPath();
+      ctx.moveTo(-BLEED, groundY);
+      for (const [x, y] of points) ctx.lineTo(x, y);
+      ctx.lineTo(width + BLEED, groundY);
+      ctx.closePath();
+      ctx.fill();
+      const pulse = 0.6 + 0.4 * Math.sin(this.time * 2.2);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255,120,30,${pulse})`;
+      ctx.shadowColor = '#ff922b';
+      ctx.shadowBlur = 8;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 2; i < points.length; i += 5) {
+        const [x, y] = points[i];
+        ctx.moveTo(x, y + 4);
+        ctx.lineTo(x + 6, y + 16);
+        ctx.lineTo(x + 1, y + 28);
+        ctx.lineTo(x + 8, groundY);
+      }
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // Aufsteigende Glutfunken
+    this.layer(camX, camY, 0.55, () => {
+      const span = groundY + 20;
+      for (let i = 0; i < 36; i++) {
+        const travel = (this.time * (22 + ((i * 7) % 26)) + i * 61) % span;
+        const x = ((i * 173) % (width + BLEED * 2)) - BLEED + Math.sin(this.time * 1.5 + i) * 10;
+        const size = i % 3 === 0 ? 3 : 2;
+        ctx.fillStyle = `rgba(255,${140 + (i % 4) * 25},40,${0.85 * (1 - travel / span)})`;
+        ctx.fillRect(x, groundY - travel, size, size);
+      }
+    });
+
+    // Verkohlte Pfähle mit glimmenden Spitzen statt Gartenzaun
+    this.layer(camX, camY, 0.75, () => {
+      for (let x = 10 - BLEED, i = 0; x < width + BLEED; x += 34 + ((i * 13) % 18), i++) {
+        const h = 22 + ((i * 11) % 18);
+        ctx.save();
+        ctx.translate(x, groundY);
+        ctx.rotate((((i * 7) % 5) - 2) * 0.05);
+        ctx.fillStyle = '#1f1512';
+        ctx.fillRect(-4, -h, 8, h);
+        ctx.beginPath();
+        ctx.moveTo(-4, -h);
+        ctx.lineTo(0, -h - 6);
+        ctx.lineTo(4, -h);
+        ctx.closePath();
+        ctx.fill();
+        const ember = 0.5 + 0.5 * Math.sin(this.time * 3 + i * 1.9);
+        ctx.fillStyle = `rgba(255,107,0,${0.35 + 0.5 * ember})`;
+        ctx.fillRect(-2, -h - 2, 4, 3);
+        ctx.restore();
+      }
+    });
+  }
+
+  /** Vulkan-Silhouette mit Rauchsäule, glühendem Krater, Lavaströmen und Lavabrocken auf Wurfbahnen. */
+  private drawVolcano(cx: number, height: number, scale: number, color: string, seed: number): void {
+    const ctx = this.ctx;
+    const base = WORLD.groundY - 20;
+    const top = base - height;
+    const halfBase = 300 * scale;
+    const crater = 42 * scale;
+
+    for (let i = 0; i < 7; i++) {
+      const t = (this.time * 0.25 + i / 7 + seed * 0.3) % 1;
+      ctx.fillStyle = `rgba(40,28,26,${0.55 * (1 - t)})`;
+      ctx.beginPath();
+      ctx.arc(cx + Math.sin(t * 4 + i) * 18 * scale + t * 40 * scale, top - t * 170 * scale, (14 + t * 46) * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx - halfBase, base + 20);
+    ctx.lineTo(cx - crater, top);
+    ctx.lineTo(cx - crater * 0.4, top + 8 * scale);
+    ctx.lineTo(cx + crater * 0.3, top + 4 * scale);
+    ctx.lineTo(cx + crater, top);
+    ctx.lineTo(cx + halfBase, base + 20);
+    ctx.closePath();
+    ctx.fill();
+
+    const pulse = 0.7 + 0.3 * Math.sin(this.time * 3 + seed);
+    ctx.save();
+    ctx.shadowColor = '#ff922b';
+    ctx.shadowBlur = 24 * scale;
+    ctx.fillStyle = `rgba(255,140,30,${pulse})`;
+    ctx.beginPath();
+    ctx.ellipse(cx, top + 3 * scale, crater * 0.9, 6 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(255,${110 + Math.round(40 * pulse)},20,${0.75 * pulse + 0.2})`;
+    ctx.lineWidth = 4 * scale;
+    ctx.lineCap = 'round';
+    for (const [dir, bend, length] of [
+      [-1, 30, 0.85],
+      [1, -20, 0.7],
+      [1, 40, 0.95],
+    ] as const) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * crater * 0.5, top + 4 * scale);
+      ctx.quadraticCurveTo(cx + dir * crater + bend * scale, top + height * 0.45, cx + dir * halfBase * 0.55 * length, top + height * length);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    for (let i = 0; i < 8; i++) {
+      const t = (this.time * 0.6 + i / 8 + seed * 0.5) % 1;
+      const peak = (70 + ((i * 23) % 60)) * scale;
+      const spread = (((i * 37) % 9) - 4) * 22 * scale;
+      ctx.fillStyle = `rgba(255,${120 + (i % 3) * 40},30,${1 - t})`;
+      ctx.beginPath();
+      ctx.arc(cx + spread * t, top - peak * (4 * t - 5 * t * t), (3 + (i % 3)) * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /** Halb durchsichtiges Geisterlicht mit wehendem Saum, das langsam durch die Schlucht treibt. */
+  private drawGhostWisp(index: number): void {
+    const ctx = this.ctx;
+    const span = WORLD.width + 200;
+    const x = ((index * 310 + this.time * (10 + index * 3)) % span) - 100;
+    const y = 150 + index * 28 + Math.sin(this.time * 1.4 + index * 2) * 14;
+    const alpha = 0.22 + 0.12 * Math.sin(this.time * 2 + index);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#e6fcf5';
+    ctx.shadowColor = '#96f2d7';
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.arc(x, y, 14, Math.PI, 0);
+    ctx.lineTo(x + 14, y + 18);
+    for (let k = 0; k < 4; k++) {
+      const hemX = x + 14 - (k + 1) * 7;
+      ctx.lineTo(hemX + 3.5, y + 13 + Math.sin(this.time * 6 + k + index) * 3);
+      ctx.lineTo(hemX, y + 18);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = Math.min(1, alpha * 2.5);
+    ctx.fillStyle = '#2b0f0a';
+    ctx.beginPath();
+    ctx.arc(x - 5, y - 2, 2.2, 0, Math.PI * 2);
+    ctx.moveTo(x + 7.2, y - 2);
+    ctx.arc(x + 5, y - 2, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- Welt 6: Mondstation
+
+  /** Dichter Sternenhimmel mit Sternschnuppe, die Erde, eine Mondbasis, Kraterhügel und Leitbaken. */
+  private drawMoonBackdrop(camX: number, camY: number): void {
+    const ctx = this.ctx;
+    const { width, groundY } = WORLD;
+
+    this.layer(camX, camY, 0.02, () => {
+      for (let i = 0; i < 140; i++) {
+        const x = ((i * 211 + ((i * i) % 97)) % (width + BLEED * 2)) - BLEED;
+        const y = 6 + ((i * 97 + (i % 7) * 13) % (groundY - 70));
+        const twinkle = 0.35 + 0.65 * Math.abs(Math.sin(this.time * (0.8 + (i % 5) * 0.4) + i * 1.3));
+        const size = i % 11 === 0 ? 2.6 : i % 3 === 0 ? 1.8 : 1.1;
+        ctx.fillStyle = i % 13 === 0 ? `rgba(165,216,255,${twinkle})` : `rgba(255,255,255,${twinkle})`;
+        ctx.fillRect(x, y, size, size);
+      }
+      this.drawShootingStar();
+    });
+    this.layer(camX, camY, 0.05, () => this.drawEarth(900, 100, 56));
+
+    this.layer(camX, camY, 0.4, () => {
+      ctx.fillStyle = this.theme.hills;
+      ctx.beginPath();
+      ctx.moveTo(-BLEED, groundY);
+      for (let x = -BLEED; x <= width + BLEED; x += 20) {
+        ctx.lineTo(x, groundY - 38 - Math.sin(x * 0.005) * 22 - Math.sin(x * 0.021) * 6);
+      }
+      ctx.lineTo(width + BLEED, groundY);
+      ctx.closePath();
+      ctx.fill();
+      for (let i = 0; i < 9; i++) {
+        this.drawCrater(60 + i * 135 + ((i * 29) % 40), groundY - 16 - ((i * 13) % 12), 10 + ((i * 7) % 12));
+      }
+    });
+    // Die Mondbasis steht vor den Kraterhügeln, damit die Kuppeln ganz zu sehen sind.
+    this.layer(camX, camY, 0.5, () => this.drawMoonBase());
+
+    // Niedrige Leitbaken mit Lauflicht statt Zaun
+    this.layer(camX, camY, 0.75, () => {
+      ctx.strokeStyle = 'rgba(173,181,189,0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-BLEED, groundY - 12);
+      ctx.lineTo(width + BLEED, groundY - 12);
+      ctx.stroke();
+      for (let x = 30 - BLEED, i = 0; x < width + BLEED; x += 110, i++) {
+        ctx.fillStyle = '#adb5bd';
+        ctx.fillRect(x - 2, groundY - 18, 4, 18);
+        const on = Math.sin(this.time * 2.5 - i * 0.6) > 0.3;
+        ctx.save();
+        if (on) {
+          ctx.shadowColor = '#ff6b6b';
+          ctx.shadowBlur = 10;
+        }
+        ctx.fillStyle = on ? '#ff6b6b' : '#5c1f1f';
+        ctx.beginPath();
+        ctx.arc(x, groundY - 20, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    });
+  }
+
+  /** Alle 6,5 Sekunden zieht eine Sternschnuppe an wechselnder Stelle über den Himmel. */
+  private drawShootingStar(): void {
+    const period = 6.5;
+    const t = (this.time % period) / 1.1;
+    if (t > 1) return;
+    const ctx = this.ctx;
+    const cycle = Math.floor(this.time / period);
+    const x = 260 + ((cycle * 389) % 700) - t * 260;
+    const y = 20 + ((cycle * 53) % 60) + t * 120;
+    const tail = ctx.createLinearGradient(x, y, x + 70, y - 32);
+    tail.addColorStop(0, `rgba(255,255,255,${1 - t})`);
+    tail.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.strokeStyle = tail;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 70, y - 32);
+    ctx.stroke();
+  }
+
+  /** Die Erde mit Atmosphärenschein, langsam vorbeiziehenden Kontinenten und Wolken sowie Nachtseite. */
+  private drawEarth(cx: number, cy: number, r: number): void {
+    const ctx = this.ctx;
+    const halo = ctx.createRadialGradient(cx, cy, r * 0.9, cx, cy, r * 1.45);
+    halo.addColorStop(0, 'rgba(116,192,252,0.55)');
+    halo.addColorStop(1, 'rgba(116,192,252,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 1.45, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.clip();
+    const ocean = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.35, r * 0.1, cx, cy, r);
+    ocean.addColorStop(0, '#4dabf7');
+    ocean.addColorStop(1, '#1864ab');
+    ctx.fillStyle = ocean;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+
+    // Kontinente und Wolken laufen auf einem Band von 4 Radien Länge um den Globus.
+    const band = r * 4;
+    const landShift = (this.time * 4) % band;
+    ctx.fillStyle = '#51cf66';
+    for (const [ox, oy, rx, ry, rotation] of EARTH_CONTINENTS) {
+      ctx.beginPath();
+      ctx.ellipse(cx - r * 2 + ((ox * r + landShift) % band), cy + oy * r, rx * r, ry * r, rotation, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const cloudShift = (this.time * 7) % band;
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = r * 0.07;
+    ctx.lineCap = 'round';
+    for (const [ox, oy, length] of EARTH_CLOUDS) {
+      const x = cx - r * 2 + ((ox * r + cloudShift) % band);
+      ctx.beginPath();
+      ctx.moveTo(x, cy + oy * r);
+      ctx.lineTo(x + length * r, cy + oy * r - length * r * 0.15);
+      ctx.stroke();
+    }
+    const shade = ctx.createLinearGradient(cx - r, cy, cx + r, cy);
+    shade.addColorStop(0, 'rgba(0,0,20,0)');
+    shade.addColorStop(0.55, 'rgba(0,0,20,0.05)');
+    shade.addColorStop(1, 'rgba(0,0,20,0.75)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(165,216,255,0.8)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  /** Mondbasis: Glaskuppeln mit Verbindungsröhren, Funkmast mit Blinklicht und schwenkende Satellitenschüssel. */
+  private drawMoonBase(): void {
+    const ctx = this.ctx;
+    const base = WORLD.groundY - 22;
+    ctx.fillStyle = '#adb5bd';
+    ctx.fillRect(180, base - 12, 170, 10);
+    ctx.fillRect(390, base - 10, 150, 8);
+
+    for (const [x, r] of [
+      [150, 46],
+      [370, 34],
+      [560, 26],
+    ] as const) {
+      const glass = ctx.createLinearGradient(x - r, base - r, x + r, base);
+      glass.addColorStop(0, 'rgba(208,235,255,0.85)');
+      glass.addColorStop(1, 'rgba(77,171,247,0.45)');
+      ctx.fillStyle = glass;
+      ctx.beginPath();
+      ctx.arc(x, base, r, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#dee2e6';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(222,226,230,0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(x, base, r * 0.5, r, 0, Math.PI, Math.PI * 2);
+      ctx.moveTo(x, base - r);
+      ctx.lineTo(x, base);
+      ctx.stroke();
+      ctx.fillStyle = '#ffe066';
+      for (let w = -1; w <= 1; w++) ctx.fillRect(x + w * r * 0.45 - 2, base - 10, 4, 5);
+      ctx.fillStyle = '#868e96';
+      ctx.fillRect(x - r - 4, base - 4, r * 2 + 8, 8);
+    }
+
+    ctx.strokeStyle = '#ced4da';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(700, base + 4);
+    ctx.lineTo(700, base - 110);
+    ctx.moveTo(690, base + 4);
+    ctx.lineTo(700, base - 60);
+    ctx.lineTo(710, base + 4);
+    ctx.stroke();
+    if (Math.sin(this.time * 3) > 0.6) {
+      ctx.save();
+      ctx.shadowColor = '#ff6b6b';
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = '#ff6b6b';
+      ctx.beginPath();
+      ctx.arc(700, base - 112, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = '#adb5bd';
+    ctx.fillRect(797, base - 30, 6, 34);
+    ctx.save();
+    ctx.translate(800, base - 30);
+    ctx.rotate(-0.6 + Math.sin(this.time * 0.4) * 0.3);
+    ctx.fillStyle = '#dee2e6';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 26, 9, 0, Math.PI, Math.PI * 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#868e96';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -24);
+    ctx.stroke();
+    ctx.fillStyle = '#868e96';
+    ctx.beginPath();
+    ctx.arc(0, -25, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** Flacher Krater: dunkle Mulde mit hellem Rand oben. */
+  private drawCrater(x: number, y: number, r: number): void {
+    const ctx = this.ctx;
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(x, y + 1, r, r * 0.35, 0, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.stroke();
   }
 
   /** Führt eine Zeichenfunktion mit anteiliger Kamera-Verschiebung aus. */
@@ -419,31 +1093,31 @@ export class Renderer {
     }
   }
 
-  /** Wiese mit Grasstreifen, Erdboden und einer Spur aus Pfotenabdrücken (wackelt voll mit). */
+  /**
+   * Boden der Lane mit Randstreifen und Untergrund passend zur Welt (Wiese, Gitterrost, Asche oder Mondstaub)
+   * und einer Spur aus Pfotenabdrücken (wackelt voll mit).
+   */
   private drawMeadow(): void {
     const ctx = this.ctx;
     const { width, height, groundY } = WORLD;
     ctx.fillStyle = this.theme.grass;
     ctx.fillRect(-BLEED, groundY - 10, width + BLEED * 2, 22);
-    // Grashalme
-    ctx.strokeStyle = 'rgba(0,60,0,0.25)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (let x = -BLEED + 4; x < width + BLEED; x += 13) {
-      const sway = Math.sin(this.time * 2 + x * 0.05) * 1.5;
-      ctx.moveTo(x, groundY + 2);
-      ctx.lineTo(x + sway - 2, groundY - 6 - (x % 5));
-    }
-    ctx.stroke();
-
     ctx.fillStyle = this.theme.dirt;
     ctx.fillRect(-BLEED, groundY + 12, width + BLEED * 2, height - groundY - 12 + BLEED);
-    ctx.fillStyle = this.theme.dirtSpots;
-    for (let x = 30; x < width; x += 95) {
-      ctx.beginPath();
-      ctx.ellipse(x + ((x * 7) % 40), groundY + 40 + ((x * 3) % 30), 14, 4, 0, 0, Math.PI * 2);
-      ctx.fill();
+    switch (this.theme.skyline) {
+      case 'lab':
+        this.drawLabFloor();
+        break;
+      case 'volcano':
+        this.drawAshFloor();
+        break;
+      case 'moon':
+        this.drawRegolithFloor();
+        break;
+      default:
+        this.drawGrassFloor();
     }
+
     // Pfotenspur quer über die Lane
     ctx.globalAlpha = 0.45;
     for (let i = 0, x = 60; x < width - 40; i++, x += 46) {
@@ -458,6 +1132,104 @@ export class Renderer {
     ctx.moveTo(-BLEED, groundY + 12);
     ctx.lineTo(width + BLEED, groundY + 12);
     ctx.stroke();
+  }
+
+  /** Wiese: wiegende Grashalme und Erdflecken. */
+  private drawGrassFloor(): void {
+    const ctx = this.ctx;
+    const { width, groundY } = WORLD;
+    ctx.strokeStyle = 'rgba(0,60,0,0.25)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let x = -BLEED + 4; x < width + BLEED; x += 13) {
+      const sway = Math.sin(this.time * 2 + x * 0.05) * 1.5;
+      ctx.moveTo(x, groundY + 2);
+      ctx.lineTo(x + sway - 2, groundY - 6 - (x % 5));
+    }
+    ctx.stroke();
+    ctx.fillStyle = this.theme.dirtSpots;
+    for (let x = 30; x < width; x += 95) {
+      ctx.beginPath();
+      ctx.ellipse(x + ((x * 7) % 40), groundY + 40 + ((x * 3) % 30), 14, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /** Labor: leuchtende Neonkante, Bodenplatten, Gitterrost und pulsierende Bodenleuchten. */
+  private drawLabFloor(): void {
+    const ctx = this.ctx;
+    const { width, height, groundY } = WORLD;
+    ctx.save();
+    ctx.shadowColor = this.theme.grass;
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = this.theme.grass;
+    ctx.fillRect(-BLEED, groundY - 10, width + BLEED * 2, 3);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    for (let x = -BLEED; x < width + BLEED; x += 60) ctx.fillRect(x, groundY - 7, 2, 19);
+    ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let x = -BLEED; x < width + BLEED; x += 16) {
+      ctx.moveTo(x, groundY + 12);
+      ctx.lineTo(x, height + BLEED);
+    }
+    for (let y = groundY + 24; y < height + BLEED; y += 12) {
+      ctx.moveTo(-BLEED, y);
+      ctx.lineTo(width + BLEED, y);
+    }
+    ctx.stroke();
+    for (let x = 90, i = 0; x < width; x += 180, i++) {
+      const glow = 0.5 + 0.5 * Math.sin(this.time * 2 + i);
+      ctx.fillStyle = `rgba(102,217,232,${0.25 + 0.4 * glow})`;
+      ctx.fillRect(x, groundY + 56, 26, 4);
+    }
+  }
+
+  /** Vulkan: Ascheklumpen am Rand, glühende Lavarisse und aufblitzende Glutpunkte im Boden. */
+  private drawAshFloor(): void {
+    const ctx = this.ctx;
+    const { width, groundY } = WORLD;
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    for (let x = -BLEED, i = 0; x < width + BLEED; x += 17, i++) {
+      ctx.beginPath();
+      ctx.ellipse(x, groundY - 4 + ((i * 7) % 10), 4 + (i % 3), 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const pulse = 0.55 + 0.45 * Math.sin(this.time * 2.4);
+    ctx.save();
+    ctx.strokeStyle = this.theme.dirtSpots;
+    ctx.shadowColor = '#ff922b';
+    ctx.shadowBlur = 10 * pulse;
+    ctx.globalAlpha = 0.5 + 0.5 * pulse;
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let x = 40; x < width; x += 130) {
+      const y = groundY + 30 + ((x * 7) % 28);
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + 16, y + 5);
+      ctx.lineTo(x + 28, y - 2);
+      ctx.lineTo(x + 44, y + 6);
+    }
+    ctx.stroke();
+    ctx.restore();
+    for (let i = 0; i < 14; i++) {
+      const glint = Math.max(0, Math.sin(this.time * 3 + i * 2.1));
+      ctx.fillStyle = `rgba(255,170,60,${glint * 0.8})`;
+      ctx.fillRect((i * 97) % width, groundY + 20 + ((i * 31) % 60), 3, 3);
+    }
+  }
+
+  /** Mond: feine Staubkörnung am Rand und Krater im Regolith, ohne Grashalme. */
+  private drawRegolithFloor(): void {
+    const ctx = this.ctx;
+    const { width, groundY } = WORLD;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    for (let x = -BLEED, i = 0; x < width + BLEED; x += 9, i++) ctx.fillRect(x, groundY - 8 + ((i * 5) % 14), 2, 2);
+    for (let x = 50, i = 0; x < width; x += 150, i++) {
+      this.drawCrater(x + ((i * 37) % 50), groundY + 36 + ((i * 17) % 30), 16 + ((i * 11) % 14));
+    }
   }
 
   private drawPawPrint(x: number, y: number, angle: number): void {
@@ -1537,7 +2309,15 @@ export class Renderer {
       case 'ice':
       case 'guitar':
       case 'shuriken':
+      case 'potion':
+      case 'bomb':
         this.drawProjectile(effect, t);
+        break;
+      case 'splash':
+        this.drawSplash(effect, t, x, y);
+        break;
+      case 'explosion':
+        this.drawExplosion(effect, t, x, y);
         break;
       case 'laser':
         this.drawLaser(effect, t);
@@ -1631,6 +2411,50 @@ export class Renderer {
       ctx.strokeStyle = '#2b8a3e';
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  /** Zerplatzte Flasche: Glassplitter und eine Wolke in der Farbe des Tranks, die sich über den Spritzbereich legt. */
+  private drawSplash(effect: Effect, t: number, x: number, y: number): void {
+    const ctx = this.ctx;
+    const radius = effect.size * (0.4 + t * 0.6);
+    ctx.save();
+    ctx.globalAlpha = (1 - t) * 0.75;
+    for (let i = 0; i < 7; i++) {
+      const angle = (i / 7) * Math.PI * 2 + 0.4;
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(angle) * radius * 0.6, y + Math.sin(angle) * radius * 0.18 - t * 10, 10 + t * 8, 0, Math.PI * 2);
+      ctx.fillStyle = effect.color;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1 - t;
+    ctx.fillStyle = '#f8f9fa';
+    for (let i = 0; i < 6; i++) {
+      const angle = -Math.PI * (0.15 + (i / 5) * 0.7);
+      const distance = 6 + t * 34;
+      ctx.fillRect(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance + t * t * 30, 3, 3);
+    }
+    ctx.restore();
+  }
+
+  /** Bomben-Einschlag: Feuerball mit gelbem Kern und Rauchring, so breit wie der Flächenschaden. */
+  private drawExplosion(effect: Effect, t: number, x: number, y: number): void {
+    const ctx = this.ctx;
+    const radius = effect.size * (0.3 + t * 0.7);
+    ctx.save();
+    ctx.globalAlpha = 1 - t;
+    ctx.beginPath();
+    ctx.ellipse(x, y, radius, radius * 0.45, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(73, 80, 87, 0.55)';
+    ctx.fill();
+    const core = ctx.createRadialGradient(x, y - 10, 2, x, y - 10, radius * 0.7);
+    core.addColorStop(0, '#fff3bf');
+    core.addColorStop(0.45, '#ffa94d');
+    core.addColorStop(1, 'rgba(240, 62, 62, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(x, y - 10, radius * 0.7, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -1731,6 +2555,45 @@ export class Renderer {
         this.drawNote(-10, -16 - t * 8);
         break;
       }
+      case 'potion': {
+        // Taumelnde Glasflasche mit Korken, abwechselnd Gift (grün) und Eis (blau)
+        ctx.rotate(t * 10);
+        const brew = Math.floor(effect.x / 7) % 2 === 0 ? '#69db7c' : '#74c0fc';
+        ctx.beginPath();
+        ctx.moveTo(-2.5, -9);
+        ctx.lineTo(-2.5, -4);
+        ctx.lineTo(-7, 4);
+        ctx.quadraticCurveTo(0, 9, 7, 4);
+        ctx.lineTo(2.5, -4);
+        ctx.lineTo(2.5, -9);
+        ctx.closePath();
+        ctx.fillStyle = brew;
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#8d6e63';
+        ctx.fillRect(-2.5, -12, 5, 3);
+        ctx.strokeRect(-2.5, -12, 5, 3);
+        break;
+      }
+      case 'bomb':
+        // Schwarze Fliegerbombe mit Leitwerk, die Spitze zeigt in Flugrichtung
+        ctx.rotate(heading);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 9, 5.5, 0, 0, Math.PI * 2);
+        ctx.fillStyle = '#343a40';
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-8, 0);
+        ctx.lineTo(-14, -5);
+        ctx.lineTo(-14, 5);
+        ctx.closePath();
+        ctx.fillStyle = '#868e96';
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffd43b';
+        ctx.fillRect(-2, -5, 2.5, 10);
+        break;
       case 'shuriken':
         for (const offset of [-7, 7]) {
           ctx.save();
