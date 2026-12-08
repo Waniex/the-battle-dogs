@@ -212,9 +212,9 @@ const SPAWN_ORDER: ReadonlyArray<EnemyId> = [
   'brieftraeger',
 ];
 
-type WaveCounts = Partial<Record<EnemyId, number>>;
+export type WaveCounts = Partial<Record<EnemyId, number>>;
 
-function buildWave(counts: WaveCounts): EnemyId[] {
+export function buildWave(counts: WaveCounts): EnemyId[] {
   const list: EnemyId[] = [];
   for (const kind of SPAWN_ORDER) {
     const count = Math.max(0, Math.floor(counts[kind] ?? 0));
@@ -224,18 +224,18 @@ function buildWave(counts: WaveCounts): EnemyId[] {
 }
 
 /** Wächst alle `per` Wellen um eins, beginnend bei `start`, höchstens bis `max`. */
-function grow(wave: number, start: number, per: number, max: number): number {
+export function grow(wave: number, start: number, per: number, max: number): number {
   return Math.min(max, start + Math.floor(wave / per));
 }
 
 /** 1 in jeder `every`-ten Welle (ab Welle `from`, mit Versatz `offset`), sonst 0. */
-function every(wave: number, every: number, from = 1, offset = 0): number {
+export function every(wave: number, every: number, from = 1, offset = 0): number {
   return wave >= from && (wave - offset) % every === 0 ? 1 : 0;
 }
 
 // ---------------------------------------------------------------- Farbwelten
 
-const DAY: StageTheme = {
+export const DAY: StageTheme = {
   skyTop: '#74c0fc',
   skyBottom: '#e7f5ff',
   hills: '#b2f2bb',
@@ -246,7 +246,7 @@ const DAY: StageTheme = {
   time: 'day',
 };
 
-const EVENING: StageTheme = {
+export const EVENING: StageTheme = {
   skyTop: '#5f3dc4',
   skyBottom: '#ffc078',
   hills: '#b197fc',
@@ -257,7 +257,7 @@ const EVENING: StageTheme = {
   time: 'evening',
 };
 
-const NIGHT: StageTheme = {
+export const NIGHT: StageTheme = {
   skyTop: '#0b0a2a',
   skyBottom: '#3b1d6e',
   hills: '#2e2a5c',

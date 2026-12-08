@@ -1,4 +1,18 @@
-import type { DogDef, DogId, EnemyDef, EnemyId, UnitDef, UnitKind } from './types';
+import { CRIT_MULTIPLIER } from './combat';
+import type {
+  AttachmentId,
+  CrazedBossId,
+  CrazedDogId,
+  DogDef,
+  DogForm,
+  DogId,
+  DogTagKind,
+  EnemyDef,
+  EnemyId,
+  Rarity,
+  UnitDef,
+  UnitKind,
+} from './types';
 
 export const WORLD = {
   width: 1200,
@@ -285,6 +299,76 @@ export const DOGS: Record<DogId, DogDef> = {
     traits: [],
     abilities: [{ type: 'CRIT', chance: 0.2 }, { type: 'WAVE_IMMUNE' }],
   },
+  // Verrückte Hunde aus den Wochenend-Events: günstig, extrem schnell, hohe Angriffsrate, wenig HP.
+  crazed_dackel: {
+    id: 'crazed_dackel',
+    name: 'Verrückter Dackel',
+    role: 'Schatten-Sprinter',
+    rarity: 'crazed',
+    side: 'dog',
+    cost: 75,
+    cooldown: 2,
+    maxHp: 130,
+    damage: 13,
+    attackRange: 34,
+    areaAttack: false,
+    speed: 190,
+    attackInterval: 0.35,
+    attackWindup: 0.1,
+    knockbackCount: 3,
+    radius: 22,
+    shovesOnHit: false,
+    knockbackPower: 1,
+    projectile: 'none',
+    traits: [],
+    abilities: [],
+  },
+  crazed_mops: {
+    id: 'crazed_mops',
+    name: 'Verrückter Mops',
+    role: 'Schatten-Rammbock',
+    rarity: 'crazed',
+    side: 'dog',
+    cost: 130,
+    cooldown: 3.5,
+    maxHp: 420,
+    damage: 11,
+    attackRange: 30,
+    areaAttack: true,
+    speed: 130,
+    attackInterval: 0.45,
+    attackWindup: 0.14,
+    knockbackCount: 3,
+    radius: 20,
+    shovesOnHit: false,
+    knockbackPower: 1,
+    projectile: 'none',
+    traits: [],
+    abilities: [{ type: 'RESISTANT', traits: ['FELINE'] }],
+  },
+  crazed_windhund: {
+    id: 'crazed_windhund',
+    name: 'Verrückter Windhund',
+    role: 'Schatten-Jäger',
+    rarity: 'crazed',
+    side: 'dog',
+    cost: 180,
+    cooldown: 4.5,
+    maxHp: 150,
+    damage: 26,
+    attackRange: 40,
+    areaAttack: false,
+    speed: 260,
+    attackInterval: 0.3,
+    attackWindup: 0.1,
+    knockbackCount: 3,
+    radius: 22,
+    shovesOnHit: false,
+    knockbackPower: 1,
+    projectile: 'none',
+    traits: [],
+    abilities: [{ type: 'MASSIVE_DAMAGE', traits: ['FELINE'] }],
+  },
 };
 
 /** Alle Hunde in Anzeige-Reihenfolge (Zwinger, Upgrade-Menü). */
@@ -300,7 +384,24 @@ export const DOG_ORDER: ReadonlyArray<DogId> = [
   'husky',
   'cerberus',
   'goldwachhund',
+  'crazed_dackel',
+  'crazed_mops',
+  'crazed_windhund',
 ];
+
+/** Normaler Hund, dessen Körper ein Verrückter Hund (und sein Boss) als Schatten-Version trägt. */
+export const CRAZED_BASE: Record<CrazedDogId, DogId> = {
+  crazed_dackel: 'dackel',
+  crazed_mops: 'mops',
+  crazed_windhund: 'windhund',
+};
+
+/** Rudel-Boss, dessen erster Sieg den jeweiligen Verrückten Hund freischaltet. */
+export const CRAZED_BOSS_FOR: Record<CrazedDogId, CrazedBossId> = {
+  crazed_dackel: 'crazed_dackel_boss',
+  crazed_mops: 'crazed_mops_boss',
+  crazed_windhund: 'crazed_windhund_boss',
+};
 
 /** Exklusiver Hauptpreis der 7-Tage-Stempelkarte; kommt nicht in Kapseln vor. */
 export const DAILY_BONUS_DOG: DogId = 'goldwachhund';
@@ -539,6 +640,67 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     shockwaveInterval: 11,
     summon: { kind: 'ninjakater', interval: 14, count: 2 },
   },
+  // Verrückte Rudel-Bosse: anders als die schwerfälligen Stage-Bosse rasend schnell und mit Dauerfeuer.
+  crazed_dackel_boss: {
+    id: 'crazed_dackel_boss',
+    name: 'Verrückter Dackel',
+    side: 'enemy',
+    bounty: 600,
+    maxHp: 2400,
+    damage: 34,
+    attackRange: 36,
+    areaAttack: false,
+    speed: 130,
+    attackInterval: 0.4,
+    attackWindup: 0.12,
+    knockbackCount: 6,
+    radius: 26,
+    shovesOnHit: false,
+    knockbackPower: 1.2,
+    projectile: 'none',
+    traits: ['BOSS'],
+    abilities: [{ type: 'EVADE', every: 4 }],
+  },
+  crazed_mops_boss: {
+    id: 'crazed_mops_boss',
+    name: 'Verrückter Mops',
+    side: 'enemy',
+    bounty: 600,
+    maxHp: 4200,
+    damage: 26,
+    attackRange: 34,
+    areaAttack: true,
+    speed: 95,
+    attackInterval: 0.5,
+    attackWindup: 0.15,
+    knockbackCount: 6,
+    radius: 28,
+    shovesOnHit: true,
+    knockbackPower: 1.3,
+    projectile: 'none',
+    traits: ['BOSS'],
+    abilities: [],
+  },
+  crazed_windhund_boss: {
+    id: 'crazed_windhund_boss',
+    name: 'Verrückter Windhund',
+    side: 'enemy',
+    bounty: 600,
+    maxHp: 2100,
+    damage: 48,
+    attackRange: 44,
+    areaAttack: false,
+    speed: 200,
+    attackInterval: 0.32,
+    attackWindup: 0.1,
+    knockbackCount: 6,
+    radius: 26,
+    shovesOnHit: false,
+    knockbackPower: 1.2,
+    projectile: 'none',
+    traits: ['BOSS'],
+    abilities: [{ type: 'EVADE', every: 3 }],
+  },
 };
 
 export function getUnitDef(kind: UnitKind): UnitDef {
@@ -642,14 +804,178 @@ export const EVOLUTIONS: Record<DogId, EvolutionDef> = {
     overrides: { abilities: [{ type: 'CRIT', chance: 0.3 }, { type: 'WAVE_IMMUNE' }], areaAttack: true },
     summary: 'Platin-Rüstung: Flächenangriff, 30 % Krit',
   },
+  crazed_dackel: {
+    name: 'Albtraum-Dackel',
+    hpMultiplier: 1.25,
+    damageMultiplier: 1.25,
+    overrides: { abilities: [{ type: 'CRIT', chance: 0.15 }] },
+    summary: 'Schattenzähne: 15 % Krit',
+  },
+  crazed_mops: {
+    name: 'Albtraum-Mops',
+    hpMultiplier: 1.3,
+    damageMultiplier: 1.25,
+    overrides: { abilities: [{ type: 'RESISTANT', traits: ['FELINE', 'NORMAL'] }] },
+    summary: 'Schattenpanzer: resistent gegen Katze und Normal',
+  },
+  crazed_windhund: {
+    name: 'Albtraum-Windhund',
+    hpMultiplier: 1.25,
+    damageMultiplier: 1.25,
+    overrides: { attackInterval: 0.24, attackWindup: 0.08 },
+    summary: 'Schattensprint: greift noch schneller an',
+  },
+};
+
+/** Ab diesem Gesamtlevel (Level plus Bonus-Level) kann die True Form freigeschaltet werden. */
+export const TRUE_FORM_LEVEL = 20;
+
+/** Die True Form baut auf der Evolution auf: noch einmal so viel mehr HP und Schaden. */
+export const TRUE_FORM_STAT_MULTIPLIER = 1.25;
+
+export interface TrueFormDef {
+  name: string;
+  /** Ersetzt bzw. ergänzt die Werte der Evolutionsform. */
+  overrides: Partial<Pick<DogDef, 'abilities' | 'attackInterval' | 'attackWindup' | 'areaAttack'>>;
+  summary: string;
+  /** Leuchtfarbe der kosmischen Rüstung, Flügel und Aura. */
+  color: string;
+}
+
+export const TRUE_FORMS: Record<DogId, TrueFormDef> = {
+  dackel: {
+    name: 'Sternen-Dackel',
+    overrides: { areaAttack: true, abilities: [{ type: 'WAVE_IMMUNE' }] },
+    summary: 'Sternenpanzer: Flächenangriff, immun gegen Boss-Druckwellen',
+    color: '#ffd43b',
+  },
+  mops: {
+    name: 'Paladin-Mops',
+    overrides: {
+      abilities: [{ type: 'RESISTANT', traits: ['FELINE', 'NORMAL', 'AIRBORNE'] }, { type: 'WAVE_IMMUNE' }],
+    },
+    summary: 'Himmelsschild: resistent gegen Katze, Normal und Fliegend, immun gegen Druckwellen',
+    color: '#74c0fc',
+  },
+  windhund: {
+    name: 'Kometen-Windhund',
+    overrides: {
+      attackInterval: 0.45,
+      attackWindup: 0.15,
+      abilities: [{ type: 'MASSIVE_DAMAGE', traits: ['FELINE'] }, { type: 'CRIT', chance: 0.2 }],
+    },
+    summary: 'Kometenschweif: noch schnellere Angriffe, 20 % Krit',
+    color: '#22d3ee',
+  },
+  pudel: {
+    name: 'Galaxie-Pudel',
+    overrides: {
+      abilities: [
+        { type: 'MASSIVE_DAMAGE', traits: ['AIRBORNE'] },
+        { type: 'STRONG_AGAINST', traits: ['AIRBORNE'] },
+        { type: 'CRIT', chance: 0.15 },
+      ],
+    },
+    summary: 'Sternen-Gitarre: 3× gegen Fliegend, 15 % Krit',
+    color: '#f783ac',
+  },
+  bernhardiner: {
+    name: 'Gletscher-Gott',
+    overrides: {
+      abilities: [{ type: 'MASSIVE_DAMAGE', traits: ['BOSS'] }, { type: 'WAVE_IMMUNE' }, { type: 'CRIT', chance: 0.2 }],
+    },
+    summary: 'Eisthron: 3× gegen Bosse, immun gegen Druckwellen, 20 % Krit',
+    color: '#a5d8ff',
+  },
+  chihuahua: {
+    name: 'Phantom-Chihuahua',
+    overrides: { areaAttack: true, abilities: [{ type: 'CRIT', chance: 0.5 }] },
+    summary: 'Phantomklingen: Flächenangriff, 50 % Krit',
+    color: '#b197fc',
+  },
+  shiba: {
+    name: 'Kaiser-Shiba',
+    overrides: { abilities: [{ type: 'SLOW', chance: 0.75, traits: ['FELINE', 'NORMAL', 'AIRBORNE'] }] },
+    summary: 'Kaiserbanner: 75 % Verlangsamen, jetzt auch gegen Fliegend',
+    color: '#ff922b',
+  },
+  dalmatiner: {
+    name: 'Phönix-Dalmatiner',
+    overrides: { abilities: [{ type: 'KNOCKBACK', chance: 0.7, traits: ['ARMORED', 'AIRBORNE', 'NORMAL'] }] },
+    summary: 'Phönixflügel: 70 % Rückstoß gegen Gepanzert, Fliegend und Normal',
+    color: '#ff6b35',
+  },
+  husky: {
+    name: 'Polarlicht-Husky',
+    overrides: { abilities: [{ type: 'FREEZE', chance: 0.6, traits: ['AIRBORNE', 'FELINE', 'NORMAL'] }] },
+    summary: 'Nordlichtkrone: 60 % Einfrieren, jetzt auch gegen Normal',
+    color: '#63e6be',
+  },
+  cerberus: {
+    name: 'Unterwelt-Cerberus',
+    overrides: {
+      abilities: [
+        { type: 'MASSIVE_DAMAGE', traits: ['BOSS', 'FELINE'] },
+        { type: 'WAVE_IMMUNE' },
+        { type: 'CRIT', chance: 0.2 },
+      ],
+    },
+    summary: 'Seelenfeuer: 3× gegen Bosse und Katzen, 20 % Krit',
+    color: '#e03131',
+  },
+  goldwachhund: {
+    name: 'Himmels-Wachhund',
+    overrides: { abilities: [{ type: 'CRIT', chance: 0.4 }, { type: 'WAVE_IMMUNE' }] },
+    summary: 'Himmelsrüstung: Flächenangriff, 40 % Krit',
+    color: '#fff3bf',
+  },
+  crazed_dackel: {
+    name: 'Abgrund-Dackel',
+    overrides: { areaAttack: true, abilities: [{ type: 'CRIT', chance: 0.25 }] },
+    summary: 'Leerenbiss: Flächenangriff, 25 % Krit',
+    color: '#9775fa',
+  },
+  crazed_mops: {
+    name: 'Abgrund-Mops',
+    overrides: {
+      abilities: [{ type: 'RESISTANT', traits: ['FELINE', 'NORMAL', 'AIRBORNE'] }, { type: 'WAVE_IMMUNE' }],
+    },
+    summary: 'Leerenpanzer: resistent gegen Katze, Normal und Fliegend, immun gegen Druckwellen',
+    color: '#845ef7',
+  },
+  crazed_windhund: {
+    name: 'Abgrund-Windhund',
+    overrides: { abilities: [{ type: 'MASSIVE_DAMAGE', traits: ['FELINE', 'BOSS'] }] },
+    summary: 'Leerenjagd: 3× gegen Katzen und Bosse',
+    color: '#b197fc',
+  },
+};
+
+/** Hundemarken, die das Freischalten der True Form kostet, nach Seltenheit des Hundes. */
+export const TRUE_FORM_TAG_COST: Record<Rarity, Partial<Record<DogTagKind, number>>> = {
+  starter: { bronze: 5, silver: 2 },
+  rare: { silver: 4, gold: 1 },
+  super: { silver: 3, gold: 2 },
+  ultra: { gold: 3, rainbow: 1 },
+  exclusive: { gold: 2, rainbow: 1 },
+  crazed: { silver: 3, gold: 1 },
+};
+
+export const DOG_TAG_ORDER: ReadonlyArray<DogTagKind> = ['bronze', 'silver', 'gold', 'rainbow'];
+
+export const DOG_TAG_INFO: Record<DogTagKind, { name: string; color: string }> = {
+  bronze: { name: 'Bronze-Marke', color: '#d9480f' },
+  silver: { name: 'Silber-Marke', color: '#868e96' },
+  gold: { name: 'Gold-Marke', color: '#f59f00' },
+  rainbow: { name: 'Regenbogen-Marke', color: '#cc5de8' },
 };
 
 /** Liefert die Werte eines Hundes in der gewünschten Form. */
-export function getDogDef(id: DogId, form: 'normal' | 'evolved'): DogDef {
+export function getDogDef(id: DogId, form: DogForm): DogDef {
   const base = DOGS[id];
   if (form === 'normal') return base;
   const evolution = EVOLUTIONS[id];
-  return {
+  const evolved: DogDef = {
     ...base,
     ...evolution.overrides,
     name: evolution.name,
@@ -657,15 +983,114 @@ export function getDogDef(id: DogId, form: 'normal' | 'evolved'): DogDef {
     damage: Math.round(base.damage * evolution.damageMultiplier),
     evolved: true,
   };
+  if (form === 'evolved') return evolved;
+  const trueForm = TRUE_FORMS[id];
+  return {
+    ...evolved,
+    ...trueForm.overrides,
+    name: trueForm.name,
+    maxHp: Math.round(evolved.maxHp * TRUE_FORM_STAT_MULTIPLIER),
+    damage: Math.round(evolved.damage * TRUE_FORM_STAT_MULTIPLIER),
+    trueForm: true,
+  };
 }
 
-/** Mega-Bell-Kanone auf der Hundehütte. */
-export const CANNON = {
-  chargeSeconds: 30,
-  damage: 130,
-  knockbackDistance: 120,
-  waveSpeed: 900,
-} as const;
+// ---------------------------------------------------------------- Hundehütten-Aufsätze
+
+/** So weit lassen sich die Aufsätze mit XP ausbauen. */
+export const MAX_ATTACHMENT_LEVEL = 10;
+
+export const ATTACHMENT_ORDER: ReadonlyArray<AttachmentId> = ['bell', 'hydrant', 'catnip', 'mortar'];
+
+export interface AttachmentDef {
+  id: AttachmentId;
+  name: string;
+  icon: string;
+  /** Sekunden, bis der Aufsatz nach dem Kampfstart bzw. dem letzten Schuss wieder bereit ist. */
+  chargeSeconds: number;
+  /** Kurzbeschreibung für Zwinger und Vorbereitung. */
+  summary: string;
+  /** Grund-XP-Kosten für den Ausbau, wachsen mit dem Level. */
+  upgradeBaseCost: number;
+}
+
+export const ATTACHMENTS: Record<AttachmentId, AttachmentDef> = {
+  bell: {
+    id: 'bell',
+    name: 'Mega-Bell-Kanone',
+    icon: '📢',
+    chargeSeconds: 30,
+    summary: 'Schallwelle über die ganze Lane: Schaden und Rückstoß für alle Gegner.',
+    upgradeBaseCost: 60,
+  },
+  hydrant: {
+    id: 'hydrant',
+    name: 'Hydranten-Werfer',
+    icon: '🚒',
+    chargeSeconds: 36,
+    summary: 'Eiskalter Wasserstrahl: friert alle Gegner ein und löscht Boss-Druckwellen.',
+    upgradeBaseCost: 70,
+  },
+  catnip: {
+    id: 'catnip',
+    name: 'Katzenminze-Katapult',
+    icon: '🌿',
+    chargeSeconds: 32,
+    summary: 'Katzenminze-Regen: alle Gegner werden langsamer und machen weniger Schaden.',
+    upgradeBaseCost: 70,
+  },
+  mortar: {
+    id: 'mortar',
+    name: 'Knochen-Mörser',
+    icon: '🦴',
+    chargeSeconds: 24,
+    summary: 'Schwerer Knochen auf den vordersten Gegner: garantierter Krit, durchschlägt Panzerung.',
+    upgradeBaseCost: 65,
+  },
+};
+
+/** Stärke-Faktor eines Aufsatzes: +15 % pro Level. */
+export function attachmentPower(level: number): number {
+  return 1 + 0.15 * (level - 1);
+}
+
+/** Mega-Bell-Kanone: Schallwelle mit Schaden und Rückstoß. */
+export function bellStats(level: number) {
+  return { damage: Math.round(130 * attachmentPower(level)), knockbackDistance: 120, waveSpeed: 900 };
+}
+
+/** Hydranten-Werfer: langsamere Wasserwelle, wenig Schaden, langes Einfrieren. */
+export function hydrantStats(level: number) {
+  return { damage: Math.round(40 * attachmentPower(level)), freezeSeconds: 2.5 + 0.1 * (level - 1), waveSpeed: 700 };
+}
+
+/** Katzenminze-Katapult: Verlangsamen und Schaden senken für alle Gegner. */
+export function catnipStats(level: number) {
+  return { slowSeconds: 5 + 0.25 * (level - 1), weaken: Math.min(0.45, 0.3 + 0.015 * (level - 1)), flight: 0.55 };
+}
+
+/** Knochen-Mörser: Grundschaden vor dem garantierten Krit, Flugzeit des Knochens. */
+export function mortarStats(level: number) {
+  return { damage: Math.round(350 * attachmentPower(level)), flight: 0.7 };
+}
+
+/** Kurztext der Wirkung auf einem Level, z. B. für den Zwinger. */
+export function describeAttachment(id: AttachmentId, level: number): string {
+  switch (id) {
+    case 'bell':
+      return `${bellStats(level).damage} Schaden an allen Gegnern, Rückstoß`;
+    case 'hydrant': {
+      const stats = hydrantStats(level);
+      return `${stats.freezeSeconds.toFixed(1).replace('.', ',')} s Einfrieren, ${stats.damage} Schaden`;
+    }
+    case 'catnip': {
+      const stats = catnipStats(level);
+      return `${stats.slowSeconds.toFixed(2).replace(/\.?0+$/, '').replace('.', ',')} s langsam, −${Math.round(stats.weaken * 100)} % Gegner-Schaden`;
+    }
+    case 'mortar':
+      return `${mortarStats(level).damage * CRIT_MULTIPLIER} Krit-Schaden am vordersten Gegner`;
+  }
+}
 
 /**
  * Der Boss der Stage erscheint einmalig, sobald die Gegner-Basis unter diesen HP-Anteil fällt.

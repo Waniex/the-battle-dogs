@@ -12,7 +12,7 @@ export const GACHA = {
 } as const;
 
 /** Seltenheiten, die in Kapseln vorkommen; Start- und Exklusiv-Hunde gibt es dort nicht. */
-export type CapsuleRarity = Exclude<Rarity, 'starter' | 'exclusive'>;
+export type CapsuleRarity = Exclude<Rarity, 'starter' | 'exclusive' | 'crazed'>;
 
 export const RARITY_INFO: Record<CapsuleRarity, { label: string; color: string }> = {
   rare: { label: 'Selten', color: '#339af0' },

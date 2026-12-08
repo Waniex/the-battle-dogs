@@ -1,4 +1,17 @@
-import { DECK_SIZE, DEFAULT_DECK, DOGS, DOG_ORDER, EVOLUTION_LEVEL, STARTER_DOGS } from './config';
+import {
+  ATTACHMENTS,
+  ATTACHMENT_ORDER,
+  DECK_SIZE,
+  DEFAULT_DECK,
+  DOGS,
+  DOG_ORDER,
+  DOG_TAG_ORDER,
+  EVOLUTION_LEVEL,
+  MAX_ATTACHMENT_LEVEL,
+  STARTER_DOGS,
+  TRUE_FORM_LEVEL,
+  TRUE_FORM_TAG_COST,
+} from './config';
 import { DAILY_DAYS, isValidDateString } from './daily';
 import { kennelNameError, normalizeKennelName, sanitizeKennelName } from './kennel';
 import { DOJO_RANKS, dojoRankForScore, type DojoRank, type DojoRankId } from './dojo';
@@ -15,7 +28,10 @@ import {
   type TreasureQuality,
   type WorldBonuses,
 } from '../data/stages';
-import type { DogForm, DogId, GameMode, StageId } from './types';
+import type { EventStageDef } from '../data/events';
+import { ARENA, arenaWinBones, nextLocalRating, type ArenaDefenseEntry, type ArenaResult } from './arena';
+import { isSeasonId, mergeSeasonRecord, type SeasonRecord, type SeasonReward } from './season';
+import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, StageId } from './types';
 
 /**
  * Meta-Fortschritt zwischen den Kämpfen: XP, Goldene Knochen, Hunde-Besitz, Level,
@@ -71,6 +87,33 @@ export interface Progress {
   treasures: TreasureCollection;
   /** Öffentlicher Zwinger-Name für die globale Bestenliste; '' = noch nicht gewählt. */
   kennelName: string;
+  /** Gesammelte Hundemarken je Art. */
+  dogTags: Record<DogTagKind, number>;
+  /** Hunde, deren True Form bereits mit Hundemarken freigeschaltet wurde. */
+  trueForms: DogId[];
+  /** Freigeschaltete Verrückte Hunde aus den Wochenend-Events. */
+  crazedDogs: CrazedDogId[];
+  /** Hütten-Aufsatz, mit dem der Spieler in den Kampf zieht. */
+  selectedAttachment: AttachmentId;
+  /** Ausbaustufe jedes Hütten-Aufsatzes (1 bis MAX_ATTACHMENT_LEVEL). */
+  attachmentLevels: Record<AttachmentId, number>;
+  /** Arena-Wertung; online bestätigt der Server jede Änderung, offline zählt der lokale Wert. */
+  arenaRating: number;
+  arenaWins: number;
+  arenaLosses: number;
+  /** Verteidigungs-Team in Spawn-Reihenfolge (leer = noch keins aufgestellt). */
+  arenaDefense: DogId[];
+  /** Beste Saison-Durchgänge der letzten Wochen, neueste zuerst. */
+  seasonRecords: SeasonRecord[];
+  /** Saisons, deren Platzierungs-Belohnung schon ausgezahlt wurde. */
+  seasonClaims: string[];
+}
+
+/** Alle Verrückten Hunde, die es geben kann. */
+export const CRAZED_DOG_IDS: ReadonlyArray<CrazedDogId> = ['crazed_dackel', 'crazed_mops', 'crazed_windhund'];
+
+export function isCrazedDog(id: DogId): id is CrazedDogId {
+  return (CRAZED_DOG_IDS as ReadonlyArray<DogId>).includes(id);
 }
 
 /** So viele Durchgänge merkt sich die Dojo-Bestenliste. */
@@ -101,8 +144,10 @@ export interface DojoReport {
   /** Ränge, die mit diesem Durchgang zum ersten Mal erreicht wurden. */
   newRanks: DojoRank[];
   xp: number;
-  /** Knochen insgesamt, einschließlich der einmaligen Rang-Prämien. */
+  /** Knochen insgesamt, einschließlich der einmaligen Rang-Prämien und des Dojo-Boosts. */
   bones: number;
+  /** Knochen-Faktor dieses Durchgangs: 2 am Dojo-Boost-Mittwoch, sonst 1. */
+  boneFactor: number;
 }
 
 /** Was die Engine für einen Kampf wissen muss. */
@@ -117,6 +162,10 @@ export interface BattleSetup {
   forms: Record<DogId, DogForm>;
   /** Dauerhafte Welt-Boni aus den gesammelten Schätzen. */
   bonuses: WorldBonuses;
+  /** Hütten-Aufsatz für diesen Kampf mit seiner Ausbaustufe. */
+  attachment: { id: AttachmentId; level: number };
+  /** Arena: Verteidigungs-Team des Gegners in Spawn-Reihenfolge. */
+  arenaDefense?: ReadonlyArray<ArenaDefenseEntry>;
 }
 
 /** Ein Schatz-Fund nach einem Sieg. */
@@ -137,6 +186,8 @@ export interface BattleReward {
   unlockedDog: DogId | null;
   /** Gefundener Welt-Schatz oder null. */
   treasure: TreasureFind | null;
+  /** Hundemarken aus Event-Kämpfen; leer in der Kampagne. */
+  dogTags: Partial<Record<DogTagKind, number>>;
 }
 
 const UPGRADE_BASE_COST: Record<UpgradeKey, number> = {
@@ -151,6 +202,9 @@ const UPGRADE_BASE_COST: Record<UpgradeKey, number> = {
   husky: 75,
   cerberus: 110,
   goldwachhund: 90,
+  crazed_dackel: 45,
+  crazed_mops: 55,
+  crazed_windhund: 65,
   house: 50,
   regen: 60,
 };
@@ -167,6 +221,18 @@ export function createDefaultUpgrades(): UpgradeLevels {
 
 export function createDefaultForms(): Record<DogId, DogForm> {
   return dogRecord(() => 'normal' as DogForm);
+}
+
+function tagRecord(value: (kind: DogTagKind) => number): Record<DogTagKind, number> {
+  const record = {} as Record<DogTagKind, number>;
+  for (const kind of DOG_TAG_ORDER) record[kind] = value(kind);
+  return record;
+}
+
+function attachmentRecord(value: (id: AttachmentId) => number): Record<AttachmentId, number> {
+  const record = {} as Record<AttachmentId, number>;
+  for (const id of ATTACHMENT_ORDER) record[id] = value(id);
+  return record;
 }
 
 export function createDefaultProgress(): Progress {
@@ -187,6 +253,17 @@ export function createDefaultProgress(): Progress {
     dailyStep: 0,
     treasures: {},
     kennelName: '',
+    dogTags: tagRecord(() => 0),
+    trueForms: [],
+    crazedDogs: [],
+    selectedAttachment: 'bell',
+    attachmentLevels: attachmentRecord(() => 1),
+    arenaRating: ARENA.startRating,
+    arenaWins: 0,
+    arenaLosses: 0,
+    arenaDefense: [],
+    seasonRecords: [],
+    seasonClaims: [],
   };
 }
 
@@ -274,19 +351,103 @@ export function isEvolutionUnlocked(progress: Progress, id: DogId): boolean {
   return totalDogLevel(progress, id) >= EVOLUTION_LEVEL;
 }
 
-/** Form, in der ein Hund antritt: die gewählte, sofern die Evolution schon freigeschaltet ist. */
+/** Der Hund hat das Gesamtlevel für die True Form erreicht (unabhängig von den Hundemarken). */
+export function isTrueFormLevelReached(progress: Progress, id: DogId): boolean {
+  return totalDogLevel(progress, id) >= TRUE_FORM_LEVEL;
+}
+
+/** Die True Form ist freigeschaltet und das Level reicht: Sie steht zur Wahl. */
+export function isTrueFormUnlocked(progress: Progress, id: DogId): boolean {
+  return progress.trueForms.includes(id) && isTrueFormLevelReached(progress, id);
+}
+
+/** Hundemarken, die das Freischalten der True Form dieses Hundes kostet. */
+export function trueFormCost(id: DogId): Partial<Record<DogTagKind, number>> {
+  return TRUE_FORM_TAG_COST[DOGS[id].rarity];
+}
+
+/** Ob der Spieler genug Hundemarken für die True Form dieses Hundes hat. */
+export function hasTagsForTrueForm(progress: Progress, id: DogId): boolean {
+  const cost = trueFormCost(id);
+  return DOG_TAG_ORDER.every((kind) => progress.dogTags[kind] >= (cost[kind] ?? 0));
+}
+
+/**
+ * Schaltet die True Form frei, zieht die Hundemarken ab und wählt sie direkt aus.
+ * Liefert null, wenn der Hund fehlt, das Level nicht reicht, die Marken fehlen oder sie schon frei ist.
+ */
+export function unlockTrueForm(progress: Progress, id: DogId): Progress | null {
+  if (!progress.owned.includes(id) || progress.trueForms.includes(id)) return null;
+  if (!isTrueFormLevelReached(progress, id) || !hasTagsForTrueForm(progress, id)) return null;
+  const cost = trueFormCost(id);
+  return {
+    ...progress,
+    dogTags: tagRecord((kind) => progress.dogTags[kind] - (cost[kind] ?? 0)),
+    trueForms: [...progress.trueForms, id],
+    forms: { ...progress.forms, [id]: 'true' },
+  };
+}
+
+/** Ob eine Form für diesen Hund gerade wählbar ist. */
+export function isFormAvailable(progress: Progress, id: DogId, form: DogForm): boolean {
+  if (form === 'evolved') return isEvolutionUnlocked(progress, id);
+  if (form === 'true') return isTrueFormUnlocked(progress, id);
+  return true;
+}
+
+/** Form, in der ein Hund antritt: die gewählte, sofern sie freigeschaltet ist, sonst die nächstniedrigere. */
 export function activeForm(progress: Progress, id: DogId): DogForm {
-  return progress.forms[id] === 'evolved' && isEvolutionUnlocked(progress, id) ? 'evolved' : 'normal';
+  const chosen = progress.forms[id];
+  if (chosen === 'true' && isTrueFormUnlocked(progress, id)) return 'true';
+  if ((chosen === 'true' || chosen === 'evolved') && isEvolutionUnlocked(progress, id)) return 'evolved';
+  return 'normal';
 }
 
 export function activeForms(progress: Progress): Record<DogId, DogForm> {
   return dogRecord((id) => activeForm(progress, id));
 }
 
-/** Wechselt die Form eines Hundes; null, solange die Evolution nicht freigeschaltet ist. */
+/** Wechselt die Form eines Hundes; null, solange die Form nicht freigeschaltet ist. */
 export function setDogForm(progress: Progress, id: DogId, form: DogForm): Progress | null {
-  if (form === 'evolved' && !isEvolutionUnlocked(progress, id)) return null;
+  if (!isFormAvailable(progress, id, form)) return null;
   return { ...progress, forms: { ...progress.forms, [id]: form } };
+}
+
+// ---------------------------------------------------------------- Hundehütten-Aufsätze
+
+/** XP-Kosten für den Ausbau eines Aufsatzes von level auf level + 1; null beim Maximal-Level. */
+export function attachmentUpgradeCost(id: AttachmentId, level: number): number | null {
+  if (level >= MAX_ATTACHMENT_LEVEL) return null;
+  return Math.round((ATTACHMENTS[id].upgradeBaseCost * Math.pow(level, 1.2)) / 10) * 10;
+}
+
+/** Baut einen Aufsatz aus; null, wenn das Maximum erreicht ist oder die XP fehlen. */
+export function purchaseAttachmentUpgrade(progress: Progress, id: AttachmentId): Progress | null {
+  const level = progress.attachmentLevels[id];
+  const cost = attachmentUpgradeCost(id, level);
+  if (cost === null || progress.xp < cost) return null;
+  return {
+    ...progress,
+    xp: progress.xp - cost,
+    attachmentLevels: { ...progress.attachmentLevels, [id]: level + 1 },
+  };
+}
+
+export function selectAttachment(progress: Progress, id: AttachmentId): Progress {
+  return { ...progress, selectedAttachment: id };
+}
+
+/** Aufsatz und Ausbaustufe, mit denen der nächste Kampf läuft. */
+export function battleAttachment(progress: Progress): BattleSetup['attachment'] {
+  const id = progress.selectedAttachment;
+  return { id, level: progress.attachmentLevels[id] };
+}
+
+// ---------------------------------------------------------------- Hundemarken
+
+/** Schreibt Hundemarken gut (z. B. aus der Marken-Prüfung). */
+export function addDogTags(progress: Progress, gained: Partial<Record<DogTagKind, number>>): Progress {
+  return { ...progress, dogTags: tagRecord((kind) => progress.dogTags[kind] + Math.max(0, gained[kind] ?? 0)) };
 }
 
 // ---------------------------------------------------------------- Deck
@@ -374,6 +535,7 @@ export function computeBattleReward(
       firstClear: false,
       unlockedDog: null,
       treasure: null,
+      dogTags: {},
     };
   }
   const firstClear = !progress.clearedStages.includes(stage.id);
@@ -390,6 +552,7 @@ export function computeBattleReward(
       quality === null
         ? null
         : { stage: stage.id, quality, previous, improved: previous === null || quality > previous },
+    dogTags: {},
   };
 }
 
@@ -424,11 +587,158 @@ export function applyBattleReward(
   };
 }
 
+// ---------------------------------------------------------------- Event-Kämpfe
+
+/**
+ * Event-Sieg: XP und Knochen des Events (Knochenjagd-Faktor ist bereits eingerechnet), die garantierten
+ * Hundemarken plus eventuell eine Bonus-Marke. Der erste Sieg gegen einen Rudel-Boss schaltet den
+ * Verrückten Hund frei. Niederlage: Trostpreis bis zu 30 % der XP wie in der Kampagne, keine Marken.
+ * `random` liefert Zahlen in [0, 1) und wird nur für die Bonus-Marke benutzt.
+ */
+export function computeEventReward(
+  progress: Progress,
+  event: EventStageDef,
+  won: boolean,
+  enemyBaseHpRatio: number,
+  random: () => number = Math.random,
+): BattleReward {
+  if (!won) {
+    const damageDone = Math.max(0, Math.min(1, 1 - enemyBaseHpRatio));
+    return {
+      xp: Math.round((event.xpReward * 0.3 * damageDone) / 5) * 5,
+      bones: 0,
+      firstClear: false,
+      unlockedDog: null,
+      treasure: null,
+      dogTags: {},
+    };
+  }
+  const dogTags: Partial<Record<DogTagKind, number>> = { ...event.tagDrops };
+  if (event.bonusTag && random() < event.bonusTag.chance) {
+    dogTags[event.bonusTag.kind] = (dogTags[event.bonusTag.kind] ?? 0) + 1;
+  }
+  const newCrazed = event.crazedDog && !progress.crazedDogs.includes(event.crazedDog) ? event.crazedDog : null;
+  return {
+    xp: event.xpReward,
+    bones: event.boneReward,
+    firstClear: newCrazed !== null,
+    unlockedDog: newCrazed,
+    treasure: null,
+    dogTags,
+  };
+}
+
+export function applyEventReward(progress: Progress, reward: BattleReward): Progress {
+  const withTags = addDogTags(progress, reward.dogTags);
+  const crazed = reward.unlockedDog && isCrazedDog(reward.unlockedDog) ? reward.unlockedDog : null;
+  const crazedDogs =
+    crazed && !progress.crazedDogs.includes(crazed) ? [...progress.crazedDogs, crazed] : progress.crazedDogs;
+  const owned = crazed && !progress.owned.includes(crazed) ? [...progress.owned, crazed] : progress.owned;
+  return {
+    ...withTags,
+    xp: progress.xp + reward.xp,
+    bones: progress.bones + reward.bones,
+    crazedDogs,
+    owned,
+  };
+}
+
+// ---------------------------------------------------------------- Zwinger-Arena
+
+/**
+ * Stellt das Verteidigungs-Team in Spawn-Reihenfolge auf.
+ * Ein leeres Team ist erlaubt (noch nicht aufgestellt). Liefert null, wenn es zu groß, doppelt belegt ist
+ * oder fremde Hunde enthält.
+ */
+export function setArenaDefense(progress: Progress, defense: ReadonlyArray<DogId>): Progress | null {
+  if (defense.length > DECK_SIZE) return null;
+  if (new Set(defense).size !== defense.length) return null;
+  if (defense.some((id) => !progress.owned.includes(id))) return null;
+  return { ...progress, arenaDefense: [...defense] };
+}
+
+/** Momentaufnahme des Verteidigungs-Teams mit aktueller Form und Gesamtlevel, so wie sie hochgeladen wird. */
+export function defenseSnapshot(progress: Progress, order: ReadonlyArray<DogId> = progress.arenaDefense): ArenaDefenseEntry[] {
+  return order
+    .filter((id) => progress.owned.includes(id))
+    .map((id) => ({ dog: id, form: activeForm(progress, id), level: totalDogLevel(progress, id) }));
+}
+
+/** Durchschnittliches Gesamtlevel der eigenen Kampfhunde; Maßstab für KI-Gegner. */
+export function averageDeckLevel(progress: Progress): number {
+  const dogs = progress.arenaDefense.length > 0 ? progress.arenaDefense : progress.deck;
+  return dogs.reduce((sum, id) => sum + totalDogLevel(progress, id), 0) / Math.max(1, dogs.length);
+}
+
+/**
+ * Ergebnis eines Arena-Kampfs. `serverRating` ist die vom Server bestätigte neue Wertung,
+ * null bei Gast-Spielern, KI-Gegnern oder wenn der Server nicht erreichbar war.
+ */
+export function computeArenaResult(
+  progress: Progress,
+  opponentRating: number,
+  won: boolean,
+  serverRating: number | null,
+): ArenaResult {
+  return {
+    won,
+    xp: won ? ARENA.winXp : ARENA.lossXp,
+    bones: won ? arenaWinBones(progress.arenaRating, opponentRating) : 0,
+    ratingBefore: progress.arenaRating,
+    ratingAfter: serverRating ?? nextLocalRating(progress.arenaRating, won),
+    ranked: serverRating !== null,
+  };
+}
+
+export function applyArenaResult(progress: Progress, result: ArenaResult): Progress {
+  return {
+    ...progress,
+    xp: progress.xp + result.xp,
+    bones: progress.bones + result.bones,
+    arenaRating: result.ratingAfter,
+    arenaWins: progress.arenaWins + (result.won ? 1 : 0),
+    arenaLosses: progress.arenaLosses + (result.won ? 0 : 1),
+  };
+}
+
+/** Übernimmt die Server-Wertung (z. B. nach dem Laden der Arena), ohne Siege oder Niederlagen zu ändern. */
+export function syncArenaRating(progress: Progress, rating: number): Progress {
+  return rating === progress.arenaRating ? progress : { ...progress, arenaRating: Math.max(0, Math.floor(rating)) };
+}
+
+// ---------------------------------------------------------------- Dojo-Saisons
+
+/** Trägt einen Saison-Durchgang ein, sofern er der beste dieser Woche ist. */
+export function recordSeasonRun(progress: Progress, run: SeasonRecord): Progress {
+  return { ...progress, seasonRecords: mergeSeasonRecord(progress.seasonRecords, run) };
+}
+
+export function seasonRecordFor(progress: Progress, season: string): SeasonRecord | null {
+  return progress.seasonRecords.find((record) => record.season === season) ?? null;
+}
+
+/** Eine Saison ist abholbereit, wenn der Spieler mitgespielt und noch nichts bekommen hat. */
+export function canClaimSeason(progress: Progress, season: string): boolean {
+  return seasonRecordFor(progress, season) !== null && !progress.seasonClaims.includes(season);
+}
+
+/** Zahlt die Platzierungs-Belohnung einer Saison aus; null, wenn sie nicht (mehr) abholbereit ist. */
+export function claimSeasonReward(progress: Progress, season: string, reward: SeasonReward): Progress | null {
+  if (!canClaimSeason(progress, season)) return null;
+  const withTags = addDogTags(progress, reward.tags);
+  return {
+    ...withTags,
+    bones: progress.bones + reward.bones,
+    seasonClaims: [season, ...progress.seasonClaims].sort().reverse().slice(0, SEASON_CLAIMS_KEPT),
+  };
+}
+
 // ---------------------------------------------------------------- Hundeschul-Dojo
 
 /**
  * Wertet einen Dojo-Durchgang aus: Rang nach Punkten, XP und Knochen für den Rang,
  * dazu einmalige Knochen-Prämien für jeden Rang, der zum ersten Mal erreicht wurde.
+ * `boneFactor` vervielfacht alle Knochen (Dojo-Boost am Mittwoch).
  */
 export function computeDojoReport(
   progress: Progress,
@@ -436,6 +746,7 @@ export function computeDojoReport(
   wave: number,
   deck: ReadonlyArray<DogId>,
   date: string,
+  boneFactor = 1,
 ): DojoReport {
   const points = Math.max(0, Math.floor(score));
   const rank = dojoRankForScore(points);
@@ -456,7 +767,8 @@ export function computeDojoReport(
     previousHighscore: progress.dojoHighscore,
     newRanks,
     xp: rank.xp,
-    bones: rank.bones + newRanks.reduce((sum, candidate) => sum + candidate.milestoneBones, 0),
+    bones: (rank.bones + newRanks.reduce((sum, candidate) => sum + candidate.milestoneBones, 0)) * boneFactor,
+    boneFactor,
   };
 }
 
@@ -529,12 +841,23 @@ export function sanitizeProgress(raw: unknown): Progress {
   const rawPlus = asRecord(data.plusLevels);
   const rawSpares = asRecord(data.spares);
   const rawForms = asRecord(data.forms);
+  const rawTags = asRecord(data.dogTags);
+  const rawAttachments = asRecord(data.attachmentLevels);
+
+  // Verrückte Hunde gibt es nur über die Wochenend-Events; sie zählen nur, wenn sie dort freigeschaltet wurden.
+  const crazedDogs: CrazedDogId[] = Array.isArray(data.crazedDogs)
+    ? CRAZED_DOG_IDS.filter((id) => (data.crazedDogs as unknown[]).includes(id))
+    : [];
 
   // Besitz: fehlt die Liste, stammt der Stand aus einer älteren Version und behält seine sechs Hunde.
   const owned: DogId[] = [];
   const ownedSource: ReadonlyArray<unknown> = Array.isArray(data.owned) ? data.owned : LEGACY_DOGS;
   for (const id of DOG_ORDER) {
-    if (ownedSource.includes(id) || STARTER_DOGS.includes(id)) owned.push(id);
+    if (isCrazedDog(id)) {
+      if (crazedDogs.includes(id)) owned.push(id);
+    } else if (ownedSource.includes(id) || STARTER_DOGS.includes(id)) {
+      owned.push(id);
+    }
   }
 
   // Deck: nur eigene Hunde, keine Doppelten, höchstens DECK_SIZE; sonst das Standard-Deck.
@@ -564,7 +887,10 @@ export function sanitizeProgress(raw: unknown): Progress {
     spares: dogRecord((id) => clampInt(rawSpares[id], 0, 9999, 0)),
     clearedStages,
     deck,
-    forms: dogRecord((id) => (rawForms[id] === 'evolved' ? 'evolved' : 'normal')),
+    forms: dogRecord((id): DogForm => {
+      const form = rawForms[id];
+      return form === 'evolved' || form === 'true' ? form : 'normal';
+    }),
     dojoHighscore,
     dojoRanks: Array.isArray(data.dojoRanks)
       ? DOJO_RANKS.map((rank) => rank.id).filter((id) => (data.dojoRanks as unknown[]).includes(id))
@@ -574,7 +900,54 @@ export function sanitizeProgress(raw: unknown): Progress {
     dailyStep: clampInt(data.dailyStep, 0, DAILY_DAYS, 0),
     treasures: sanitizeTreasures(data.treasures),
     kennelName: sanitizeKennelName(data.kennelName),
+    // Ab v5: Ältere Stände bekommen leere Marken, keine True Forms und die Bell-Kanone auf Level 1.
+    dogTags: tagRecord((kind) => clampInt(rawTags[kind], 0, 99999, 0)),
+    trueForms: Array.isArray(data.trueForms)
+      ? owned.filter((id) => (data.trueForms as unknown[]).includes(id))
+      : [],
+    crazedDogs,
+    selectedAttachment: ATTACHMENT_ORDER.find((id) => id === data.selectedAttachment) ?? 'bell',
+    attachmentLevels: attachmentRecord((id) => clampInt(rawAttachments[id], 1, MAX_ATTACHMENT_LEVEL, 1)),
+    // Ab v5 Phase 3: Arena und Saisons; ältere Stände starten mit 1000 Punkten und ohne Team.
+    arenaRating: clampInt(data.arenaRating, 0, 100000, ARENA.startRating),
+    arenaWins: clampInt(data.arenaWins, 0, Number.MAX_SAFE_INTEGER, 0),
+    arenaLosses: clampInt(data.arenaLosses, 0, Number.MAX_SAFE_INTEGER, 0),
+    arenaDefense: sanitizeDogList(data.arenaDefense, owned),
+    seasonRecords: sanitizeSeasonRecords(data.seasonRecords),
+    seasonClaims: Array.isArray(data.seasonClaims)
+      ? [...new Set((data.seasonClaims as unknown[]).filter(isSeasonId))].sort().reverse().slice(0, SEASON_CLAIMS_KEPT)
+      : [],
   };
+}
+
+/** So viele ausgezahlte Saisons merkt sich der Spielstand (verhindert doppelte Auszahlung). */
+const SEASON_CLAIMS_KEPT = 12;
+
+/** Eigene Hunde ohne Doppelte, höchstens DECK_SIZE, Reihenfolge wie gespeichert. */
+function sanitizeDogList(raw: unknown, owned: ReadonlyArray<DogId>): DogId[] {
+  if (!Array.isArray(raw)) return [];
+  const list: DogId[] = [];
+  for (const entry of raw as unknown[]) {
+    const id = owned.find((dog) => dog === entry);
+    if (id && !list.includes(id) && list.length < DECK_SIZE) list.push(id);
+  }
+  return list;
+}
+
+function sanitizeSeasonRecords(raw: unknown): SeasonRecord[] {
+  if (!Array.isArray(raw)) return [];
+  let records: SeasonRecord[] = [];
+  for (const entry of raw as unknown[]) {
+    const data = asRecord(entry);
+    if (!isSeasonId(data.season)) continue;
+    records = mergeSeasonRecord(records, {
+      season: data.season,
+      score: clampInt(data.score, 0, 10_000_000, 0),
+      wave: clampInt(data.wave, 0, 1000, 0),
+      deck: sanitizeDogList(data.deck, DOG_ORDER),
+    });
+  }
+  return records;
 }
 
 /**

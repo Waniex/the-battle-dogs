@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { describeAbility } from '../game/combat';
-import { WORLD, getDogDef } from '../game/config';
+import { ATTACHMENTS, DOG_TAG_INFO, DOG_TAG_ORDER, WORLD, describeAttachment, getDogDef } from '../game/config';
 import { GameEngine } from '../game/GameEngine';
 import { Renderer } from '../game/Renderer';
 import { SoundManager } from '../game/SoundManager';
 import { DOJO_THEME_LABEL, dojoRankForScore, dojoWaveTheme, nextDojoRank } from '../game/dojo';
-import type { BattleReward, DojoReport, TreasureFind, UpgradeLevels } from '../game/progress';
+import type { BattleReward, BattleSetup, DojoReport, TreasureFind, UpgradeLevels } from '../game/progress';
+import type { ArenaDefenseEntry, ArenaResult } from '../game/arena';
 import { TREASURE_QUALITIES, getStage, type ArenaDef, type WorldBonuses } from '../data/stages';
 import type { DogForm, DogId, GameMode, HudSnapshot, SlotSnapshot } from '../game/types';
 import { UnitIcon } from './UnitIcon';
@@ -35,10 +36,21 @@ interface GameScreenProps {
   forms: Record<DogId, DogForm>;
   /** Dauerhafte Welt-Boni aus den gesammelten Schätzen. */
   bonuses: WorldBonuses;
+  /** Hütten-Aufsatz für diesen Kampf. */
+  attachment: BattleSetup['attachment'];
+  /** Arena: Verteidigungs-Team des Gegners. */
+  arenaDefense?: ReadonlyArray<ArenaDefenseEntry>;
   /** Kampagne: wird genau einmal pro Kampf aufgerufen und liefert die gutgeschriebene Belohnung. */
   onBattleEnd: (won: boolean, enemyBaseHpRatio: number) => BattleReward;
   /** Dojo: wird genau einmal pro Durchgang aufgerufen und liefert das Zeugnis. */
   onDojoEnd: (score: number, wave: number) => DojoReport;
+  /**
+   * Arena: wird genau einmal pro Kampf aufgerufen; wertet den Kampf (online über den Server)
+   * und liefert das Ergebnis für den Endbildschirm. Wirft nie, Fehler landen als lokale Wertung im Ergebnis.
+   */
+  onArenaEnd?: (won: boolean) => Promise<ArenaResult>;
+  /** Beschriftung des Knopfs, der den Kampf verlässt, z. B. „Zur Karte" oder „Zum Kalender". */
+  exitLabel?: string;
   onExit: () => void;
 }
 
@@ -50,13 +62,17 @@ export function GameScreen({
   deck,
   forms,
   bonuses,
+  attachment,
+  arenaDefense,
   onBattleEnd,
   onDojoEnd,
+  onArenaEnd,
+  exitLabel = 'Zur Karte',
   onExit,
 }: GameScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  // Upgrades, Deck und Boni gelten für den ganzen Kampf, deshalb wird die Engine nur einmal gebaut.
-  const [engine] = useState(() => new GameEngine({ mode, stage, upgrades, deck, forms, bonuses }));
+  // Upgrades, Deck, Boni und Aufsatz gelten für den ganzen Kampf, deshalb wird die Engine nur einmal gebaut.
+  const [engine] = useState(() => new GameEngine({ mode, stage, upgrades, deck, forms, bonuses, attachment, arenaDefense }));
   const [hud, setHud] = useState<HudSnapshot>(() => engine.getHudSnapshot());
   const [muted, setMuted] = useState(sound.muted);
   const [reward, setReward] = useState<BattleReward | null>(null);
@@ -66,6 +82,9 @@ export function GameScreen({
   onBattleEndRef.current = onBattleEnd;
   const onDojoEndRef = useRef(onDojoEnd);
   onDojoEndRef.current = onDojoEnd;
+  const [arenaResult, setArenaResult] = useState<ArenaResult | null>(null);
+  const onArenaEndRef = useRef(onArenaEnd);
+  onArenaEndRef.current = onArenaEnd;
 
   // 60-FPS-Loop: fester Logik-Zeitschritt, Rendering pro Animation-Frame.
   useEffect(() => {
@@ -109,6 +128,9 @@ export function GameScreen({
         rewardedRef.current = true;
         if (engine.mode === 'DOJO') {
           setReport(onDojoEndRef.current(engine.score, engine.wave));
+        } else if (engine.mode === 'ARENA') {
+          const arenaEnd = onArenaEndRef.current;
+          if (arenaEnd) void arenaEnd(engine.status === 'won').then(setArenaResult);
         } else {
           const ratio = engine.enemyBase.hp / engine.enemyBase.maxHp;
           setReward(onBattleEndRef.current(engine.status === 'won', ratio));
@@ -135,9 +157,9 @@ export function GameScreen({
     engine.upgradeBowl();
   }, [engine, sound]);
 
-  const fireCannon = useCallback(() => {
+  const fireTower = useCallback(() => {
     sound.unlock();
-    engine.fireCannon();
+    engine.fireTower();
   }, [engine, sound]);
 
   const restart = useCallback(() => {
@@ -153,7 +175,7 @@ export function GameScreen({
     setMuted(sound.muted);
   }, [sound]);
 
-  // Tastatur: 1-5 Hunde, Q Fressnapf, W Bell-Kanone, P Pause.
+  // Tastatur: 1-5 Hunde, Q Fressnapf, W Hütten-Aufsatz, P Pause.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
@@ -161,16 +183,17 @@ export function GameScreen({
       const slotIndex = ['1', '2', '3', '4', '5'].indexOf(key);
       if (slotIndex >= 0 && slotIndex < deck.length) deploy(deck[slotIndex]);
       else if (key === 'q') upgradeBowl();
-      else if (key === 'w') fireCannon();
+      else if (key === 'w') fireTower();
       else if (key === 'p') engine.togglePause();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [deploy, upgradeBowl, fireCannon, engine, deck]);
+  }, [deploy, upgradeBowl, fireTower, engine, deck]);
 
   const minutes = Math.floor(hud.elapsed / 60);
   const seconds = Math.floor(hud.elapsed % 60);
   const isDojo = hud.mode === 'DOJO';
+  const isArena = hud.mode === 'ARENA';
   const liveRank = dojoRankForScore(hud.score);
   const upcomingRank = nextDojoRank(hud.score);
 
@@ -211,6 +234,23 @@ export function GameScreen({
                 Rang: {liveRank.name}
                 {upcomingRank && (
                   <span className="tabular-nums"> · noch {formatScore(upcomingRank.minScore - hud.score)}</span>
+                )}
+              </div>
+            </>
+          ) : isArena ? (
+            <>
+              <div className="text-xs font-bold text-stone-600">{stage.name}</div>
+              <div
+                className={`text-xl font-black tabular-nums leading-tight ${hud.timeLeft <= 30 ? 'text-red-600' : ''}`}
+              >
+                ⏱ {formatClock(hud.timeLeft)}
+              </div>
+              <div className="flex items-center justify-center gap-1 text-xs font-bold tabular-nums text-stone-600">
+                Gegner 🦴 {hud.enemyTreats}
+                {hud.nextDefender && (
+                  <>
+                    · als Nächstes <UnitIcon kind={hud.nextDefender} className="h-5 w-auto" />
+                  </>
                 )}
               </div>
             </>
@@ -284,6 +324,9 @@ export function GameScreen({
                 <div className="text-lg font-black tabular-nums">
                   ⭐ +{report.xp} XP
                   {report.bones > 0 && <span className="ml-3">🦴 +{report.bones}</span>}
+                  {report.boneFactor > 1 && (
+                    <span className="ml-2 rounded bg-pink-500 px-1.5 text-xs text-white">Dojo-Boost ×{report.boneFactor}</span>
+                  )}
                 </div>
                 {report.newRanks.map((rank) => (
                   <div key={rank.id} className="text-xs font-bold text-emerald-700">
@@ -298,7 +341,7 @@ export function GameScreen({
             <div className="mt-1 flex flex-wrap justify-center gap-3">
               <BigButton onClick={restart}>Nochmal ins Dojo</BigButton>
               <BigButton variant="secondary" onClick={onExit}>
-                Zur Karte
+                {exitLabel}
               </BigButton>
             </div>
           </div>
@@ -314,9 +357,13 @@ export function GameScreen({
               {hud.status === 'won' ? 'Sieg! Wuff!' : 'Niederlage …'}
             </div>
             <p className="max-w-md text-base font-semibold text-white">
-              {hud.status === 'won'
-                ? `Der ${stage.enemyBaseName} ist zerlegt. Das Revier gehört wieder den Hunden!`
-                : 'Die Hundehütte ist gefallen. Schüttel dich kurz und versuch es noch einmal.'}
+              {isArena
+                ? hud.status === 'won'
+                  ? `Die ${stage.enemyBaseName} ist erobert. Dein Rudel steigt in der Arena auf!`
+                  : 'Das gegnerische Rudel war heute stärker. Stell dein Deck neu auf und such dir den nächsten Gegner.'
+                : hud.status === 'won'
+                  ? `Der ${stage.enemyBaseName} ist zerlegt. Das Revier gehört wieder den Hunden!`
+                  : 'Die Hundehütte ist gefallen. Schüttel dich kurz und versuch es noch einmal.'}
             </p>
             {reward && (
               <div className="rounded-xl border-4 border-stone-900 bg-yellow-300 px-4 py-1 text-xl font-black tabular-nums text-stone-900 shadow-[0_4px_0_0_#1c1917]">
@@ -324,20 +371,30 @@ export function GameScreen({
                 {reward.bones > 0 && <span className="ml-3">🦴 +{reward.bones}</span>}
                 {reward.firstClear && <span className="ml-2 text-sm">(Erstsieg-Bonus!)</span>}
                 {hud.status === 'lost' && reward.xp > 0 && <span className="ml-2 text-sm">(Trostpreis)</span>}
-                {reward.unlockedDog && (
-                  <div className="text-sm">Neuer Hund: {getDogDef(reward.unlockedDog, 'normal').name}!</div>
-                )}
+              </div>
+            )}
+            {reward && <TagLine tags={reward.dogTags} />}
+            {reward?.unlockedDog && (
+              <div className="flex items-center gap-3 rounded-xl border-4 border-stone-900 bg-violet-200 px-4 py-2 text-left text-stone-900 shadow-[0_4px_0_0_#1c1917]">
+                <UnitIcon kind={reward.unlockedDog} className="h-14 w-auto shrink-0" />
+                <div>
+                  <div className="text-base font-black">{getDogDef(reward.unlockedDog, 'normal').name} schließt sich an!</div>
+                  <div className="text-xs font-bold text-stone-600">Ab sofort im Zwinger und fürs Deck verfügbar.</div>
+                </div>
               </div>
             )}
             {reward?.treasure && <TreasureLine find={reward.treasure} />}
+            {isArena && <ArenaResultLine result={arenaResult} />}
             <div className="text-sm font-semibold tabular-nums text-stone-200">
-              Zeit {minutes}:{String(seconds).padStart(2, '0')} · Welle {hud.wave} · {hud.dogsDeployed} Hunde
-              geschickt · {hud.enemiesDefeated} Gegner besiegt
+              Zeit {minutes}:{String(seconds).padStart(2, '0')}
+              {!isArena && ` · Welle ${hud.wave}`} · {hud.dogsDeployed} Hunde geschickt · {hud.enemiesDefeated}{' '}
+              {isArena ? 'Hunde' : 'Gegner'} besiegt
             </div>
             <div className="mt-2 flex flex-wrap justify-center gap-3">
-              <BigButton onClick={restart}>Nochmal spielen</BigButton>
-              <BigButton variant="secondary" onClick={onExit}>
-                Zur Karte
+              {/* In der Arena zählt jeder Kampf einzeln; eine Revanche gibt es über eine neue Gegnersuche. */}
+              {!isArena && <BigButton onClick={restart}>Nochmal spielen</BigButton>}
+              <BigButton variant={isArena ? 'primary' : 'secondary'} onClick={onExit}>
+                {exitLabel}
               </BigButton>
             </div>
           </div>
@@ -346,8 +403,8 @@ export function GameScreen({
       </div>
 
       {/*
-        Untere HUD-Leiste: Fressnapf links, Einheiten-Slots in der Mitte, Bell-Kanone rechts.
-        Auf schmalen Bildschirmen stehen Fressnapf und Kanone nebeneinander und die Slots als Raster darunter.
+        Untere HUD-Leiste: Fressnapf links, Einheiten-Slots in der Mitte, Hütten-Aufsatz rechts.
+        Auf schmalen Bildschirmen stehen Fressnapf und Aufsatz nebeneinander und die Slots als Raster darunter.
       */}
       <div className="grid grid-cols-2 items-stretch gap-2 sm:grid-cols-[auto_minmax(0,1fr)_auto] lg:gap-3">
         <button
@@ -381,20 +438,21 @@ export function GameScreen({
 
         <button
           type="button"
-          onClick={fireCannon}
+          onClick={fireTower}
+          title={`${ATTACHMENTS[hud.towerId].name} (Level ${hud.towerLevel}): ${describeAttachment(hud.towerId, hud.towerLevel)}`}
           className={`flex w-full flex-col items-center justify-center rounded-2xl border-4 border-stone-900 px-1 py-2 text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none sm:w-24 lg:w-32 ${
-            hud.cannonReady ? 'animate-pulse bg-yellow-300 hover:bg-yellow-200' : 'bg-stone-300 text-stone-500'
+            hud.towerReady ? 'animate-pulse bg-yellow-300 hover:bg-yellow-200' : 'bg-stone-300 text-stone-500'
           }`}
         >
-          <span className="text-3xl leading-none">📢</span>
-          <span className="text-sm font-black">Bell-Kanone</span>
+          <span className="text-3xl leading-none">{ATTACHMENTS[hud.towerId].icon}</span>
+          <span className="text-center text-xs font-black leading-tight lg:text-sm">{ATTACHMENTS[hud.towerId].name}</span>
           <span className="text-xs font-bold tabular-nums">
-            {hud.cannonReady ? 'WUFF! Bereit' : `lädt ${Math.ceil(hud.cannonSecondsLeft)} s`}
+            {hud.towerReady ? 'WUFF! Bereit' : `lädt ${Math.ceil(hud.towerSecondsLeft)} s`}
           </span>
           <span className="mt-1 block h-2 w-full overflow-hidden rounded-full border border-stone-900 bg-stone-500">
             <span
-              className={`block h-full ${hud.cannonReady ? 'bg-yellow-400' : 'bg-sky-400'}`}
-              style={{ width: `${hud.cannonCharge * 100}%` }}
+              className={`block h-full ${hud.towerReady ? 'bg-yellow-400' : 'bg-sky-400'}`}
+              style={{ width: `${hud.towerCharge * 100}%` }}
             />
           </span>
           <span className="mt-0.5 text-[10px] font-bold text-stone-600">Taste W</span>
@@ -414,7 +472,7 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
   const onCooldown = slot.cooldownRemaining > 0;
   const cooldownPercent = onCooldown ? (slot.cooldownRemaining / slot.cooldownTotal) * 100 : 0;
   const readyPercent = 100 - cooldownPercent;
-  const def = getDogDef(slot.id, slot.evolved ? 'evolved' : 'normal');
+  const def = getDogDef(slot.id, slot.form);
 
   return (
     <button
@@ -428,7 +486,7 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
       <span className="absolute left-1.5 top-1 rounded bg-stone-900 px-1.5 text-[10px] font-black text-white">
         {hotkey}
       </span>
-      <UnitIcon kind={slot.id} evolved={slot.evolved} className={`h-10 w-auto sm:h-14 ${slot.ready ? '' : 'opacity-50 grayscale'}`} />
+      <UnitIcon kind={slot.id} form={slot.form} className={`h-10 w-auto sm:h-14 ${slot.ready ? '' : 'opacity-50 grayscale'}`} />
       <span className="flex min-h-8 max-w-full items-center break-words text-center text-[9px] font-black leading-tight sm:break-normal sm:text-xs">
         {slot.name}
       </span>
@@ -469,6 +527,56 @@ function HudButton({ label, onClick, children }: { label: string; onClick: () =>
   );
 }
 
+/** Arena-Endbildschirm: Wertungsänderung und Belohnung; bis der Server antwortet, ein Hinweis. */
+function ArenaResultLine({ result }: { result: ArenaResult | null }) {
+  if (!result) {
+    return (
+      <div className="animate-pulse rounded-xl border-4 border-stone-900 bg-white px-4 py-2 text-sm font-black text-stone-900">
+        Wertung wird übermittelt …
+      </div>
+    );
+  }
+  const delta = result.ratingAfter - result.ratingBefore;
+  return (
+    <div className="flex flex-col items-center gap-1 rounded-xl border-4 border-stone-900 bg-orange-200 px-4 py-2 text-stone-900 shadow-[0_4px_0_0_#1c1917]">
+      <div className="text-xl font-black tabular-nums">
+        🏆 {result.ratingBefore} → {result.ratingAfter}{' '}
+        <span className={delta >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+          ({delta >= 0 ? '+' : ''}
+          {delta})
+        </span>
+      </div>
+      <div className="text-lg font-black tabular-nums">
+        ⭐ +{result.xp} XP
+        {result.bones > 0 && <span className="ml-3">🦴 +{result.bones}</span>}
+      </div>
+      <div className="text-xs font-bold text-stone-600">
+        {result.ranked ? 'Online gewertet' : 'Offline gewertet (nur in diesem Spielstand)'}
+      </div>
+    </div>
+  );
+}
+
+/** Siegbildschirm: erbeutete Hundemarken aus Event-Kämpfen. */
+function TagLine({ tags }: { tags: BattleReward['dogTags'] }) {
+  const kinds = DOG_TAG_ORDER.filter((kind) => (tags[kind] ?? 0) > 0);
+  if (kinds.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border-4 border-stone-900 bg-white px-4 py-2 text-stone-900 shadow-[0_4px_0_0_#1c1917]">
+      <span className="text-sm font-black">Hundemarken:</span>
+      {kinds.map((kind) => (
+        <span
+          key={kind}
+          className="rounded-lg border-2 px-2 text-sm font-black tabular-nums"
+          style={{ borderColor: DOG_TAG_INFO[kind].color, color: DOG_TAG_INFO[kind].color }}
+        >
+          🏷️ +{tags[kind]} {DOG_TAG_INFO[kind].name.replace('-Marke', '')}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** Siegbildschirm: gefundener Welt-Schatz mit Qualität und ob er einen schwächeren ersetzt. */
 function TreasureLine({ find }: { find: TreasureFind }) {
   const stage = getStage(find.stage);
@@ -500,15 +608,17 @@ function TreasureLine({ find }: { find: TreasureFind }) {
 interface BigButtonProps {
   onClick: () => void;
   variant?: 'primary' | 'secondary';
+  disabled?: boolean;
   children: string;
 }
 
-export function BigButton({ onClick, variant = 'primary', children }: BigButtonProps) {
+export function BigButton({ onClick, variant = 'primary', disabled = false, children }: BigButtonProps) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-2xl border-4 border-stone-900 px-6 py-3 text-lg font-black text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none ${
+      disabled={disabled}
+      className={`rounded-2xl border-4 border-stone-900 px-6 py-3 text-lg font-black text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none disabled:cursor-not-allowed disabled:opacity-50 disabled:active:translate-y-0 disabled:active:shadow-[0_5px_0_0_#1c1917] ${
         variant === 'primary' ? 'bg-yellow-300 hover:bg-yellow-200' : 'bg-white hover:bg-stone-100'
       }`}
     >

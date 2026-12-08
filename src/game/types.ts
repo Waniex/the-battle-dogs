@@ -11,13 +11,15 @@ export type DogId =
   | 'dalmatiner'
   | 'husky'
   | 'cerberus'
-  | 'goldwachhund';
+  | 'goldwachhund'
+  | CrazedDogId;
 
 /**
  * 'starter' = Basis-Hund (Start oder Stage-Belohnung), 'exclusive' = nur über die
- * 7-Tage-Stempelkarte erhältlich, der Rest kommt aus Kapseln.
+ * 7-Tage-Stempelkarte erhältlich, 'crazed' = Verrückter Hund aus den Wochenend-Events,
+ * der Rest kommt aus Kapseln.
  */
-export type Rarity = 'starter' | 'rare' | 'super' | 'ultra' | 'exclusive';
+export type Rarity = 'starter' | 'rare' | 'super' | 'ultra' | 'exclusive' | 'crazed';
 
 /** Statuseffekt, den ein Treffer auslösen kann. */
 export type StatusEffect = 'slow' | 'freeze' | 'knockback';
@@ -32,10 +34,23 @@ export type EnemyId =
   | 'blechtonne'
   | 'ninjakater'
   | 'laserdrohne'
-  | 'imperator';
+  | 'imperator'
+  | CrazedBossId;
 
-/** Normalform oder Evolutionsform eines Hundes. */
-export type DogForm = 'normal' | 'evolved';
+/** Die Verrückten Rudel-Bosse der Wochenend-Events (gegnerische Version der Verrückten Hunde). */
+export type CrazedBossId = 'crazed_dackel_boss' | 'crazed_mops_boss' | 'crazed_windhund_boss';
+
+/** Normalform, Evolutionsform (ab Gesamtlevel 10) oder True Form (ab Gesamtlevel 20 plus Hundemarken). */
+export type DogForm = 'normal' | 'evolved' | 'true';
+
+/** Hundemarken: Ressource für die True Form, von häufig (Bronze) bis selten (Regenbogen). */
+export type DogTagKind = 'bronze' | 'silver' | 'gold' | 'rainbow';
+
+/** Wechselbarer Aufsatz auf der Hundehütte. */
+export type AttachmentId = 'bell' | 'hydrant' | 'catnip' | 'mortar';
+
+/** Verrückte Hunde aus den Wochenend-Events, als eigene Einheiten freischaltbar. */
+export type CrazedDogId = 'crazed_dackel' | 'crazed_mops' | 'crazed_windhund';
 
 /** Attribut eines Gegners; Hunde-Fähigkeiten beziehen sich darauf. */
 export type Trait = 'NORMAL' | 'FELINE' | 'ARMORED' | 'AIRBORNE' | 'BOSS';
@@ -116,8 +131,10 @@ export interface UnitDef {
   shockwaveInterval?: number;
   /** Ruft regelmäßig Verstärkung; fehlt = nie. */
   summon?: SummonDef;
-  /** true bei der Evolutionsform eines Hundes; steuert die Optik. */
+  /** true bei der Evolutionsform eines Hundes (und bei der True Form, die darauf aufbaut); steuert die Optik. */
   evolved?: boolean;
+  /** true bei der True Form eines Hundes: kosmische Rüstung, Flügel und Leuchteffekte. */
+  trueForm?: boolean;
 }
 
 export interface DogDef extends UnitDef {
@@ -168,6 +185,10 @@ export interface Unit {
   slowTimer: number;
   /** Restdauer des Einfrierens (keine Bewegung, kein Angriff). */
   freezeTimer: number;
+  /** Restdauer der Katzenminze-Schwächung: Die Einheit macht weniger Schaden. */
+  weakenTimer: number;
+  /** Anteil, um den der Schaden während weakenTimer sinkt (0 bis 1). */
+  weakenAmount: number;
   /** Multiplikator, mit dem die Einheit gespawnt wurde (bestimmt die Stärke eigener Druckwellen). */
   scale: number;
   /** Sekunden bis zum nächsten Verstärkungs-Ruf (nur bei summon). */
@@ -188,8 +209,11 @@ export interface Base {
   invincible: boolean;
 }
 
-/** Kampagne: Gegner-Basis zerstören. Dojo: in 3 Minuten möglichst viele Punkte sammeln. */
-export type GameMode = 'CAMPAIGN' | 'DOJO';
+/**
+ * Kampagne: Gegner-Basis zerstören. Dojo: in 3 Minuten möglichst viele Punkte sammeln.
+ * Arena: Die gegnerische Hütte schickt das Verteidigungs-Team eines anderen Spielers.
+ */
+export type GameMode = 'CAMPAIGN' | 'DOJO' | 'ARENA';
 
 /** Im Dojo heißt 'won': Die Zeit ist abgelaufen und die Hundehütte steht noch. */
 export type GameStatus = 'playing' | 'won' | 'lost';
@@ -217,7 +241,13 @@ export type EffectKind =
   /** Doppelte Wurfsterne (Schatten-Chihuahua), fliegen wie ein Geschoss. */
   | 'shuriken'
   /** Roter Laserstrahl der Laserpointer-Drohne. */
-  | 'laser';
+  | 'laser'
+  /** Grüne Katzenminze-Wolke über einem Gegner (Katzenminze-Katapult). */
+  | 'catnip'
+  /** Fliegendes Katzenminze-Säckchen vom Katapult zum Ziel. */
+  | 'catnipShot'
+  /** Weißer Dampf, wo der Hydrant eine Boss-Druckwelle löscht. */
+  | 'steam';
 
 export interface Effect {
   kind: EffectKind;
@@ -234,10 +264,14 @@ export interface Effect {
   size: number;
 }
 
-/** Schallwelle (Bell-Kanone) oder Druckwelle (Boss), die über die Lane läuft. */
+/** Schallwelle (Bell-Kanone), Wasserwelle (Hydranten-Werfer) oder Druckwelle (Boss), die über die Lane läuft. */
 export interface Shockwave {
   /** Seite, von der die Welle ausgeht; sie trifft die Gegenseite. */
   side: Side;
+  /** Optik der Welle. Eine Wasserwelle löscht Boss-Druckwellen, auf die sie trifft. */
+  style: 'sound' | 'water' | 'boss';
+  /** Sekunden, die jedes getroffene Ziel eingefroren wird; 0 = kein Einfrieren. */
+  freezeSeconds: number;
   x: number;
   /** Welt-Einheiten pro Sekunde, immer positiv. */
   speed: number;
@@ -245,6 +279,17 @@ export interface Shockwave {
   knockbackDistance: number;
   age: number;
   hitUids: number[];
+}
+
+/** Geschoss des Knochen-Mörsers: fliegt im Bogen und schlägt nach `flight` Sekunden ein. */
+export interface MortarShell {
+  fromX: number;
+  toX: number;
+  age: number;
+  flight: number;
+  /** Anvisierter Gegner; ist er beim Einschlag weg, trifft es den nächsten in der Nähe. */
+  targetUid: number;
+  damage: number;
 }
 
 export type GameEvent =
@@ -259,8 +304,11 @@ export type GameEvent =
   | { type: 'shoot'; projectile: ProjectileKind; guitar?: boolean }
   /** Eine Basis ist gefallen (Kampagne); rein für Bildschirmwackeln und Sound. */
   | { type: 'baseDestroyed'; side: Side }
-  | { type: 'cannon' }
-  | { type: 'cannonReady' }
+  /** Der Hütten-Aufsatz wurde ausgelöst. */
+  | { type: 'tower'; attachment: AttachmentId }
+  | { type: 'towerReady' }
+  /** Einschlag des Knochen-Mörsers. */
+  | { type: 'mortarImpact' }
   | { type: 'boss' }
   | { type: 'win' }
   | { type: 'lose' }
@@ -274,8 +322,8 @@ export type GameEvent =
 export interface SlotSnapshot {
   id: DogId;
   name: string;
-  /** true, wenn der Hund in seiner Evolutionsform antritt. */
-  evolved: boolean;
+  /** Form, in der der Hund antritt. */
+  form: DogForm;
   cost: number;
   cooldownRemaining: number;
   cooldownTotal: number;
@@ -309,9 +357,16 @@ export interface HudSnapshot {
   enemyBaseMaxHp: number;
   dogsDeployed: number;
   enemiesDefeated: number;
-  /** Ladestand der Bell-Kanone von 0 bis 1. */
-  cannonCharge: number;
-  cannonReady: boolean;
-  cannonSecondsLeft: number;
+  /** Gewählter Hütten-Aufsatz und sein Level. */
+  towerId: AttachmentId;
+  towerLevel: number;
+  /** Ladestand des Aufsatzes von 0 bis 1. */
+  towerCharge: number;
+  towerReady: boolean;
+  towerSecondsLeft: number;
   bossSpawned: boolean;
+  /** Arena: Leckerlis der gegnerischen Hütte (0 außerhalb der Arena). */
+  enemyTreats: number;
+  /** Arena: Hund, den der Gegner als Nächstes schickt; null außerhalb der Arena. */
+  nextDefender: DogId | null;
 }

@@ -1,4 +1,4 @@
-import type { DogId, GameEvent, HitKind, ProjectileKind } from './types';
+import type { AttachmentId, DogId, GameEvent, HitKind, ProjectileKind } from './types';
 
 type Wave = OscillatorType;
 
@@ -38,6 +38,19 @@ const BARKS: Record<DogId, Array<[number, number]>> = {
   goldwachhund: [
     [220, 0.16],
     [330, 0.1],
+  ],
+  // Verrückte Hunde: tief verzerrtes Doppelkläffen
+  crazed_dackel: [
+    [240, 0.06],
+    [180, 0.08],
+  ],
+  crazed_mops: [
+    [120, 0.08],
+    [90, 0.12],
+  ],
+  crazed_windhund: [
+    [340, 0.05],
+    [260, 0.07],
   ],
 };
 
@@ -142,11 +155,15 @@ export class SoundManager {
       case 'shoot':
         this.shoot(event.projectile, event.guitar === true);
         break;
-      case 'cannon':
-        this.cannon();
+      case 'tower':
+        this.tower(event.attachment);
         break;
-      case 'cannonReady':
+      case 'towerReady':
         this.melody([NOTE.G5, NOTE.C6], 0.09, 'sine', 0.06);
+        break;
+      case 'mortarImpact':
+        this.explosion(0.8, 0.16);
+        this.tone('sine', 90, 30, 0.5, 0.12);
         break;
       case 'boss':
         this.bossSiren();
@@ -296,12 +313,35 @@ export class SoundManager {
     }
   }
 
-  /** Mega-Bell-Kanone: tiefes Bellen, aufsteigender Sweep, Druckwellen-Rumpeln. */
-  private cannon(): void {
-    this.bark(90, 0.4, 0.02);
-    this.tone('sawtooth', 120, 1600, 0.55, 0.06, 0.08);
-    this.tone('square', 70, 35, 0.6, 0.07);
-    this.explosion(0.9, 0.12, 0.1);
+  /** Klang beim Auslösen des Hütten-Aufsatzes. */
+  private tower(attachment: AttachmentId): void {
+    switch (attachment) {
+      case 'bell':
+        // Tiefes Bellen, aufsteigender Sweep, Druckwellen-Rumpeln
+        this.bark(90, 0.4, 0.02);
+        this.tone('sawtooth', 120, 1600, 0.55, 0.06, 0.08);
+        this.tone('square', 70, 35, 0.6, 0.07);
+        this.explosion(0.9, 0.12, 0.1);
+        break;
+      case 'hydrant':
+        // Zischender Wasserstrahl, darüber ein klirrender Frost-Akkord
+        this.noise({ length: 0.9, volume: 0.09, filter: 'bandpass', from: 3200, to: 900, q: 0.7 });
+        this.tone('sine', 1800, 1200, 0.5, 0.03, 0.2);
+        this.tone('triangle', 2700, 2400, 0.4, 0.02, 0.3);
+        break;
+      case 'catnip':
+        // Katapult-Schwung, dann ein verträumtes Glitzern
+        this.tone('sawtooth', 160, 420, 0.18, 0.05);
+        this.noise({ length: 0.2, volume: 0.04, filter: 'lowpass', from: 1200, to: 400 });
+        this.melody([NOTE.E5, NOTE.G5, NOTE.B5, NOTE.E6], 0.07, 'sine', 0.04, 0.25);
+        break;
+      case 'mortar':
+        // Dumpfer Abschuss und pfeifender Flug
+        this.tone('sine', 140, 50, 0.25, 0.14);
+        this.noise({ length: 0.15, volume: 0.06, filter: 'lowpass', from: 900, to: 200 });
+        this.tone('sine', 1600, 700, 0.6, 0.02, 0.08);
+        break;
+    }
   }
 
   /** Boss-Alarm: zweimal auf- und absteigende Sirene über einem tiefen Grollen. */

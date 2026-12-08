@@ -1,4 +1,4 @@
-# The Battle Dogs – v4.3 Drei Welten, Schätze und globale Bestenliste
+# The Battle Dogs – v5.0 True Form, Turm-Aufsätze und Endgame
 
 2D-Lane-Defense mit Hunden. React + TypeScript + Tailwind für Menü und HUD,
 eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedural.
@@ -7,6 +7,81 @@ eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedu
 Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHub Actions
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
+
+## True Form und Hütten-Aufsätze (v5.0, Phase 1)
+
+**True Form (Stufe 3):** Ab Gesamtlevel 20 (Level plus Bonus-Level) lässt sich im Zwinger die True Form
+freischalten. Sie kostet Hundemarken je nach Seltenheit (Basis 5× Bronze + 2× Silber, Selten 4× Silber + 1× Gold,
+Super 3× Silber + 2× Gold, Ultra 3× Gold + 1× Regenbogen, Exklusiv 2× Gold + 1× Regenbogen) und gibt
++25 % HP und Schaden auf die Evolution, dazu eine stärkere Fähigkeit (`TRUE_FORMS` in `src/game/config.ts`).
+Auf dem Canvas trägt sie eine kosmische Aura, leuchtende Flügel, einen Heiligenschein und kreisende Sterne.
+Zwischen Normal, Evolution und True Form kann jederzeit gewechselt werden.
+
+**Hütten-Aufsätze:** Die feste Bell-Kanone ist jetzt einer von vier Aufsätzen, die vor jedem Kampf gewählt
+und im Zwinger mit XP bis Level 10 ausgebaut werden (+15 % Wirkung pro Level):
+
+| Aufsatz | Ladezeit | Wirkung (Level 1) |
+| --- | --- | --- |
+| Mega-Bell-Kanone | 30 s | 130 Schaden an allen Gegnern, Rückstoß |
+| Hydranten-Werfer | 36 s | Wasserwelle: 2,5 s Einfrieren, 40 Schaden, löscht Boss-Druckwellen |
+| Katzenminze-Katapult | 32 s | alle Gegner 5 s langsam und −30 % Schaden |
+| Knochen-Mörser | 24 s | 700 Krit-Schaden am vordersten Gegner, durchschlägt Panzerung |
+
+Bosse sind wie bei allen Statuseffekten nur halb so lange eingefroren bzw. verlangsamt.
+
+**Supabase:** `supabase/arena_season.sql` legt die Tabellen für Zwinger-Arena (`arena_defenses`) und
+wöchentliche Dojo-Saisons (`dojo_weekly_leaderboard`) an. Die Arena-Wertung ändert sich nur über die
+Funktion `arena_record_battle`, Saison-Einträge nur in der laufenden Kalenderwoche.
+
+## Event-Kalender (v5.0, Phase 2)
+
+Im Hauptmenü öffnet der Knopf **Event-Kalender** das Event des Tages (nach `new Date().getDay()`):
+
+| Tag | Event | Inhalt |
+| --- | --- | --- |
+| Mo, Do | Knochenjagd | 3 Stufen (Leicht, Mittel, Schwer) mit dreifacher XP: 900, 2100 und 4500 XP |
+| Di, Fr | Marken-Prüfung | 3 Stufen mit garantierten Hundemarken: 3× Bronze (50 % +1 Silber), 2× Bronze + 2× Silber (35 % +1 Gold), 2× Silber + 1× Gold (20 % +1 Regenbogen) |
+| Mi | Dojo-Boost | doppelte Goldene Knochen für jeden Dojo-Durchgang, auch für die Rang-Prämien |
+| Sa, So | Verrückte Rudel-Bosse | ein Schatten-Boss, der jede ISO-Kalenderwoche wechselt: Dackel, Mops, Windhund; dazu 1× Gold-Marke pro Sieg |
+
+Der erste Sieg gegen einen Rudel-Boss schaltet den passenden **Verrückten Hund** als Einheit frei:
+billig, extrem schnell und mit sehr hoher Angriffsrate. Verrückte Hunde gibt es nicht in Kapseln, und sie
+haben eigene Evolutionen und True Forms. Auf dem Canvas sind sie schwarze Schatten-Silhouetten mit leuchtend
+violetten Augen, violetten Rauchschwaden und Tempo-Streifen. Die Bosse sind größer gezeichnet.
+
+Für Tests lässt sich im Kalender **Wochentag simulieren** einschalten und jeder Tag antippen. Die
+Simulation gilt auch für den Dojo-Boost und endet beim Neuladen der Seite.
+
+## Zwinger-Arena und Dojo-Saisons (v5.0, Phase 3)
+
+**Zwinger-Arena (asynchrones PvP):** Im Arena-Menü stellst du ein Verteidigungs-Team aus bis zu 5 Hunden
+in Spawn-Reihenfolge auf und lädst es nach Supabase hoch (`arena_defenses`, mit Form und Gesamtlevel jedes
+Hundes). „Gegner suchen" lädt bis zu 3 echte Teams mit ähnlicher Wertung (±200, Start 1000). Fehlen Spieler
+oder ist der Server nicht erreichbar, springen KI-Rudel ein, deren Level sich nach deinem Team und der Wertung
+richtet. Im Kampf (Modus `ARENA`) steht gegenüber eine gespiegelte Rivalen-Hütte. Sie schickt die gegnerischen
+Hunde strikt in der festgelegten Reihenfolge, sobald ihre eigene Leckerli-Kasse reicht. Ihr Fressnapf steigt
+alle 22 Sekunden, ihr Regenerations-Upgrade und ihre Hütten-HP folgen dem Team-Level. Ein Sieg bringt +25
+Arena-Punkte, 60 bis 200 Goldene Knochen (mehr gegen Stärkere) und 250 XP, eine Niederlage −15 Punkte und
+60 XP. Nach 5 Minuten gewinnt die Hütte mit dem höheren HP-Anteil. Angemeldet wertet der Server jeden Kampf
+über `arena_record_battle`, sonst zählt die Wertung nur lokal.
+
+**Wöchentliche Dojo-Saisons:** Jede ISO-Kalenderwoche ist eine Saison (`season_id` wie `2026-W50`) mit
+Live-Countdown bis Sonntag 23:59. Im Saison-Dojo gilt eine Regel, die nach Wochennummer rotiert:
+
+| Regel | Name | Wirkung |
+| --- | --- | --- |
+| A | Basis & Selten | nur Basis- und Seltene Hunde |
+| B | Leichtgewicht | nur Hunde bis 450 Leckerlis |
+| C | Turbo-Fütterung | doppelte Leckerli-Regeneration |
+
+Ein Saison-Durchgang zählt zusätzlich wie ein normaler Dojo-Durchgang (Rang, Rekord, Dojo-Boost am Mittwoch).
+Der Wochen-Bestwert landet in `dojo_weekly_leaderboard`. Ab Montag zeigt die Saison-Ansicht die Belohnung
+der Vorwoche: Top 10 bekommt 1500 Knochen, 2× Gold und 1× Regenbogen; Top 50 bekommt 600 Knochen,
+2× Silber und 1× Gold; jede Teilnahme bringt 150 Knochen und 2× Bronze. Jede Saison wird nur einmal ausgezahlt.
+Ohne Server rechnet eine lokale Saison-Liste mit KI-Rivalen.
+
+**Wichtig:** Arena und Saison-Rangliste brauchen `supabase/arena_season.sql` im Supabase-Projekt. Ohne die
+Tabellen läuft beides im Offline-Modus mit KI-Gegnern weiter.
 
 ## 3 Welten mit 15 Stages (v4.3)
 
@@ -294,7 +369,7 @@ npm run dev
 | ------------------- | --------------------- | ----- |
 | Hund aus Deck-Slot 1 bis 5 schicken | Slot anklicken | 1 bis 5 |
 | Fressnapf aufwerten | Button unten links    | Q     |
-| Bell-Kanone feuern  | Button unten rechts   | W     |
+| Hütten-Aufsatz auslösen | Button unten rechts | W     |
 | Pause               | Button oben rechts    | P     |
 
 ## Aufbau
@@ -315,10 +390,16 @@ src/
     sprites.ts      prozedurale Figuren
     SoundManager.ts Soundeffekte per Web Audio API (Oszillatoren und Rauschen)
     daily.ts        7-Tage-Stempelkarte
+    arena.ts        Zwinger-Arena: Verteidigungs-Teams, KI-Rudel, Arena-Schauplatz, Wertung
+    season.ts       Dojo-Saisons: Saison-ID, Countdown, Wochenregel, Platzierungs-Belohnungen
   data/
     stages.ts       3 Welten, 15 Stages (Basis-HP, Wellen, Bosse, Elite, Farbthema, Belohnung),
                     Welt-Schätze und Welt-Boni, Migration alter Stage-IDs, Gegner-Radar
+    events.ts       Event-Kalender: Wochenplan, Knochenjagd, Marken-Prüfung, Rudel-Boss-Rotation, Dojo-Boost
   components/
+    EventCalendar.tsx  Event-Kalender mit Wochenplan, Event-Kämpfen und Wochentag-Simulation
+    ArenaScreen.tsx Verteidigungs-Team, Gegnersuche und Arena-Rangliste
+    SeasonScreen.tsx  Saison-Countdown, Wochenregel, Saison-Rangliste, Wochen-Belohnung
     GameScreen.tsx  Canvas, Game-Loop und HUD
     UpgradeScreen.tsx  Upgrade-Menü
     PrepScreen.tsx  Kampfvorbereitung: Radar, Konter-Abdeckung, Deck-Builder
@@ -332,6 +413,8 @@ src/
     supabaseClient.ts  Supabase-Client aus den VITE_-Umgebungsvariablen (null im Gast-Modus)
     auth.ts         Anmelden, Registrieren, Abmelden, Sitzung, deutsche Fehlermeldungen
     leaderboard.ts  Bestenliste laden, Rekord hochladen, eigener Rang, KI-Rivalen offline
+    arena.ts        Arena-Teams speichern und suchen, Kampf werten, Arena-Rangliste
+    season.ts       Saison-Rangliste, Saison-Bestwert hochladen, eigener Saison-Platz, Offline-Saison
   storage.ts        Speicher-Manager: localStorage und Cloud-Spielstand (player_saves)
 supabase/
   setup.sql         Tabelle player_saves mit Row Level Security

@@ -1,26 +1,32 @@
 import {
+  ATTACHMENTS,
   BOSS,
   BOWL_LEVELS,
   BOWL_UPGRADE_COSTS,
-  CANNON,
   DOG_BASE_HP,
   DOG_ORDER,
   ELITE,
   ENEMIES,
   START_TREATS,
   WORLD,
+  bellStats,
+  catnipStats,
   getDogDef,
+  hydrantStats,
+  mortarStats,
 } from './config';
 import {
   STATUS,
   evadeEvery,
   isWaveImmune,
+  resolveGuaranteedCrit,
   resolveHit,
   resolveWaveHit,
   rollStatusEffects,
   type HitResult,
 } from './combat';
 import { stageBosses } from '../data/stages';
+import { ARENA, defenseLevel, type ArenaDefenseEntry } from './arena';
 import { DOJO, dojoRankForScore } from './dojo';
 import { dogStatMultiplier, houseHpMultiplier, regenMultiplier, type BattleSetup } from './progress';
 import type {
@@ -33,6 +39,7 @@ import type {
   GameMode,
   GameStatus,
   HudSnapshot,
+  MortarShell,
   Shockwave,
   Side,
   Unit,
@@ -104,11 +111,19 @@ export class GameEngine {
   dogsDeployed = 0;
   enemiesDefeated = 0;
   shockwaves: Shockwave[] = [];
-  /** Sekunden, die die Bell-Kanone bereits geladen hat. */
-  cannonCharge = 0;
+  /** Knochen des Mörsers, die gerade in der Luft sind. */
+  mortarShells: MortarShell[] = [];
+  /** Sekunden, die der Hütten-Aufsatz bereits geladen hat. */
+  towerCharge = 0;
   bossSpawned = false;
   /** Verursachter Schaden an Gegnern und am Kratzbaum; im Dojo der Punktestand. */
   score = 0;
+  /** Arena: Leckerli-Kasse der gegnerischen Hütte. */
+  enemyTreats = START_TREATS;
+  /** Arena: Index des Verteidigers, der als Nächstes losgeschickt wird. */
+  defenderIndex = 0;
+  /** Arena: Rest-Cooldown je Verteidiger (gleiche Reihenfolge wie das Verteidigungs-Team). */
+  private defenderCooldowns: number[] = [];
 
   private cooldowns: Record<DogId, number> = freshCooldowns();
   private events: GameEvent[] = [];
@@ -151,7 +166,8 @@ export class GameEngine {
     this.dogsDeployed = 0;
     this.enemiesDefeated = 0;
     this.shockwaves = [];
-    this.cannonCharge = 0;
+    this.mortarShells = [];
+    this.towerCharge = 0;
     this.bossSpawned = false;
     this.cooldowns = freshCooldowns();
     this.events = [];
@@ -160,6 +176,49 @@ export class GameEngine {
     this.nextUid = 1;
     this.announcedRank = dojoRankForScore(0).id;
     this.lastTick = Number.POSITIVE_INFINITY;
+    this.enemyTreats = START_TREATS;
+    this.defenderIndex = 0;
+    this.defenderCooldowns = this.defense.map(() => 0);
+  }
+
+  // ---------------------------------------------------------------- Arena: die gegnerische Hütte spielt selbst
+
+  /** Verteidigungs-Team des Gegners in Spawn-Reihenfolge; leer außerhalb der Arena. */
+  get defense(): ReadonlyArray<ArenaDefenseEntry> {
+    return this.mode === 'ARENA' ? (this.setup.arenaDefense ?? []) : [];
+  }
+
+  /** Fressnapf-Stufe der gegnerischen Hütte: steigt mit der Zeit wie bei einem menschlichen Spieler. */
+  get enemyBowlLevel(): number {
+    return Math.min(BOWL_LEVELS.length, 1 + Math.floor(this.elapsed / ARENA.aiBowlEverySeconds));
+  }
+
+  /** Leckerli-Tempo des Gegners: Fressnapf-Stufe mal Regenerations-Upgrade passend zum Team-Level. */
+  get enemyRegenPerSecond(): number {
+    const regenLevel = Math.max(1, Math.min(10, Math.round(defenseLevel(this.defense))));
+    return BOWL_LEVELS[this.enemyBowlLevel - 1].regen * regenMultiplier(regenLevel);
+  }
+
+  /** Werte eines gegnerischen Hundes: wie ein eigener Hund, aber auf der Seite der Gegner. */
+  private defenderDef(entry: ArenaDefenseEntry): UnitDef {
+    return { ...getDogDef(entry.dog, entry.form), side: 'enemy' };
+  }
+
+  /** Schickt die Verteidiger strikt in der festgelegten Reihenfolge los, sobald Leckerlis und Cooldown reichen. */
+  private updateArena(dt: number): void {
+    const defense = this.defense;
+    if (defense.length === 0) return;
+    this.enemyTreats = Math.min(BOWL_LEVELS[this.enemyBowlLevel - 1].max, this.enemyTreats + this.enemyRegenPerSecond * dt);
+    this.defenderCooldowns = this.defenderCooldowns.map((remaining) => Math.max(0, remaining - dt));
+    const entry = defense[this.defenderIndex];
+    const def = getDogDef(entry.dog, entry.form);
+    if (this.enemyTreats < def.cost || this.defenderCooldowns[this.defenderIndex] > 0) return;
+    this.enemyTreats -= def.cost;
+    this.defenderCooldowns[this.defenderIndex] = def.cooldown;
+    this.spawnUnit(this.defenderDef(entry), this.enemyBase.x - SPAWN_OFFSET, dogStatMultiplier(entry.level));
+    this.enemyBase.shake = 0.15;
+    this.events.push({ type: 'deploy', kind: entry.dog });
+    this.defenderIndex = (this.defenderIndex + 1) % defense.length;
   }
 
   // ---------------------------------------------------------------- Spieler-Aktionen
@@ -195,26 +254,117 @@ export class GameEngine {
     return true;
   }
 
-  /** Feuert die Bell-Kanone: Schallwelle über die ganze Lane, Schaden und Rückstoß für alle Gegner. */
-  fireCannon(): boolean {
+  /** Löst den gewählten Hütten-Aufsatz aus, sobald er voll geladen ist. */
+  fireTower(): boolean {
     if (this.status !== 'playing' || this.paused) return false;
-    if (this.cannonCharge < CANNON.chargeSeconds) {
+    if (this.towerCharge < this.towerChargeSeconds) {
       this.events.push({ type: 'deny' });
       return false;
     }
-    this.cannonCharge = 0;
+    const { id, level } = this.setup.attachment;
+    switch (id) {
+      case 'bell':
+        this.fireBell(level);
+        break;
+      case 'hydrant':
+        this.fireHydrant(level);
+        break;
+      case 'catnip':
+        this.fireCatnip(level);
+        break;
+      case 'mortar':
+        this.fireMortar(level);
+        break;
+    }
+    this.towerCharge = 0;
+    this.dogBase.shake = 0.2;
+    this.events.push({ type: 'tower', attachment: id });
+    return true;
+  }
+
+  /** Mega-Bell-Kanone: Schallwelle über die ganze Lane, Schaden und Rückstoß für alle Gegner. */
+  private fireBell(level: number): void {
+    const stats = bellStats(level);
     this.shockwaves.push({
       side: 'dog',
+      style: 'sound',
+      freezeSeconds: 0,
       x: this.dogBase.x + WORLD.baseHalfWidth,
-      speed: CANNON.waveSpeed,
-      damage: CANNON.damage,
-      knockbackDistance: CANNON.knockbackDistance,
+      speed: stats.waveSpeed,
+      damage: stats.damage,
+      knockbackDistance: stats.knockbackDistance,
       age: 0,
       hitUids: [],
     });
-    this.dogBase.shake = 0.2;
-    this.events.push({ type: 'cannon' });
-    return true;
+  }
+
+  /**
+   * Hydranten-Werfer: Wasserwelle über die Lane. Friert jeden Gegner ein, den sie erreicht,
+   * und löscht Boss-Druckwellen, die gerade unterwegs sind oder ihr entgegenkommen.
+   */
+  private fireHydrant(level: number): void {
+    const stats = hydrantStats(level);
+    for (const wave of this.shockwaves) {
+      if (wave.side === 'enemy') this.extinguish(wave);
+    }
+    this.shockwaves = this.shockwaves.filter((wave) => wave.side !== 'enemy');
+    this.shockwaves.push({
+      side: 'dog',
+      style: 'water',
+      freezeSeconds: stats.freezeSeconds,
+      x: this.dogBase.x + WORLD.baseHalfWidth,
+      speed: stats.waveSpeed,
+      damage: stats.damage,
+      knockbackDistance: 0,
+      age: 0,
+      hitUids: [],
+    });
+  }
+
+  /** Katzenminze-Katapult: Alle Gegner auf der Lane werden langsamer und machen weniger Schaden. */
+  private fireCatnip(level: number): void {
+    const stats = catnipStats(level);
+    const fromX = this.dogBase.x + 10;
+    for (const unit of this.units) {
+      if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead') continue;
+      const duration = unit.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1;
+      unit.slowTimer = Math.max(unit.slowTimer, stats.slowSeconds * duration);
+      unit.weakenTimer = Math.max(unit.weakenTimer, stats.slowSeconds * duration);
+      unit.weakenAmount = Math.max(unit.weakenAmount, stats.weaken);
+      const y = -unit.y - (unit.def.hoverHeight ?? 0) - 40;
+      this.addEffect('catnipShot', fromX, -150, stats.flight, '', '#69db7c', unit.x, y);
+      this.addEffect('catnip', unit.x, y, 0.9, '', '#69db7c');
+      this.addEffect('text', unit.x, y - 24, 0.9, 'MIAU?', '#8ce99a', unit.x, 0, 14);
+    }
+  }
+
+  /** Knochen-Mörser: schwerer Knochen auf den vordersten Gegner, ohne Gegner auf die Gegner-Basis. */
+  private fireMortar(level: number): void {
+    const stats = mortarStats(level);
+    const target = this.frontmostEnemy();
+    this.mortarShells.push({
+      fromX: this.dogBase.x + 6,
+      toX: target ? target.x : this.enemyBase.x - WORLD.baseHalfWidth,
+      age: 0,
+      flight: stats.flight,
+      targetUid: target ? target.uid : -1,
+      damage: stats.damage,
+    });
+  }
+
+  /** Lebender Gegner, der der Hundehütte am nächsten steht. */
+  private frontmostEnemy(): Unit | null {
+    let front: Unit | null = null;
+    for (const unit of this.units) {
+      if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead') continue;
+      if (!front || unit.x < front.x) front = unit;
+    }
+    return front;
+  }
+
+  /** Lädt der Aufsatz so lange, bis er wieder feuern kann. */
+  get towerChargeSeconds(): number {
+    return ATTACHMENTS[this.setup.attachment.id].chargeSeconds;
   }
 
   togglePause(): void {
@@ -229,7 +379,9 @@ export class GameEngine {
 
   /** Dojo: verbleibende Sekunden bis zur Abrechnung; in der Kampagne 0. */
   get timeLeft(): number {
-    return this.mode === 'DOJO' ? Math.max(0, DOJO.duration - this.elapsed) : 0;
+    if (this.mode === 'DOJO') return Math.max(0, DOJO.duration - this.elapsed);
+    if (this.mode === 'ARENA') return Math.max(0, ARENA.duration - this.elapsed);
+    return 0;
   }
 
   get maxTreats(): number {
@@ -272,7 +424,7 @@ export class GameEngine {
         return {
           id,
           name: def.name,
-          evolved: def.evolved === true,
+          form: this.setup.forms[id],
           cost: def.cost,
           cooldownRemaining: remaining,
           cooldownTotal: def.cooldown,
@@ -289,10 +441,14 @@ export class GameEngine {
       enemyBaseMaxHp: this.enemyBase.maxHp,
       dogsDeployed: this.dogsDeployed,
       enemiesDefeated: this.enemiesDefeated,
-      cannonCharge: Math.min(1, this.cannonCharge / CANNON.chargeSeconds),
-      cannonReady: this.cannonCharge >= CANNON.chargeSeconds,
-      cannonSecondsLeft: Math.max(0, CANNON.chargeSeconds - this.cannonCharge),
+      towerId: this.setup.attachment.id,
+      towerLevel: this.setup.attachment.level,
+      towerCharge: Math.min(1, this.towerCharge / this.towerChargeSeconds),
+      towerReady: this.towerCharge >= this.towerChargeSeconds,
+      towerSecondsLeft: Math.max(0, this.towerChargeSeconds - this.towerCharge),
       bossSpawned: this.bossSpawned,
+      enemyTreats: Math.floor(this.enemyTreats * (this.mode === 'ARENA' ? 1 : 0)),
+      nextDefender: this.defense[this.defenderIndex]?.dog ?? null,
     };
   }
 
@@ -317,13 +473,16 @@ export class GameEngine {
       this.cooldowns[id] = Math.max(0, this.cooldowns[id] - dt);
     }
 
-    if (this.cannonCharge < CANNON.chargeSeconds) {
-      this.cannonCharge = Math.min(CANNON.chargeSeconds, this.cannonCharge + dt);
-      if (this.cannonCharge >= CANNON.chargeSeconds) this.events.push({ type: 'cannonReady' });
+    const chargeSeconds = this.towerChargeSeconds;
+    if (this.towerCharge < chargeSeconds) {
+      this.towerCharge = Math.min(chargeSeconds, this.towerCharge + dt);
+      if (this.towerCharge >= chargeSeconds) this.events.push({ type: 'towerReady' });
     }
 
-    this.updateWaves(dt);
+    if (this.mode === 'ARENA') this.updateArena(dt);
+    else this.updateWaves(dt);
     this.updateShockwaves(dt);
+    this.updateMortarShells(dt);
     for (const unit of this.units) this.updateUnit(unit, dt, true);
     this.removeFinishedUnits();
     if (this.mode === 'DOJO') this.updateDojoSignals();
@@ -361,16 +520,86 @@ export class GameEngine {
           this.addEffect('text', unit.x, -unit.y - 44, 0.7, 'IMMUN', '#ffd43b', unit.x, 0, 13);
           continue;
         }
-        this.applyDamage(unit, resolveWaveHit(wave.damage, unit.def), wave.knockbackDistance, 'force');
+        const followUp: DamageFollowUp = wave.knockbackDistance > 0 ? 'force' : 'none';
+        this.applyDamage(unit, resolveWaveHit(wave.damage, unit.def), wave.knockbackDistance, followUp);
+        if (wave.freezeSeconds > 0 && unit.hp > 0) this.freezeUnit(unit, wave.freezeSeconds);
       }
     }
-    this.shockwaves = this.shockwaves.filter((wave) => wave.x >= leftEnd && wave.x <= rightEnd);
+    // Wasserwellen löschen Boss-Druckwellen, sobald sich beide begegnen.
+    const extinguished = new Set<Shockwave>();
+    for (const water of this.shockwaves) {
+      if (water.style !== 'water') continue;
+      for (const wave of this.shockwaves) {
+        if (wave.side === 'enemy' && wave.x <= water.x && !extinguished.has(wave)) {
+          extinguished.add(wave);
+          this.extinguish(wave);
+        }
+      }
+    }
+    this.shockwaves = this.shockwaves.filter(
+      (wave) => !extinguished.has(wave) && wave.x >= leftEnd && wave.x <= rightEnd,
+    );
+  }
+
+  /** Dampfwolke und Hinweis, wo eine Boss-Druckwelle gelöscht wird. */
+  private extinguish(wave: Shockwave): void {
+    this.addEffect('steam', wave.x, -70, 0.8, '', '#f1f3f5');
+    this.addEffect('text', wave.x, -130, 0.9, 'GELÖSCHT!', '#74c0fc', wave.x, 0, 15);
+  }
+
+  /** Friert eine Einheit ein (Bosse halb so lange) und bricht ihren laufenden Angriff ab. */
+  private freezeUnit(unit: Unit, seconds: number): void {
+    const duration = unit.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1;
+    unit.freezeTimer = Math.max(unit.freezeTimer, seconds * duration);
+    if (unit.state === 'attack') {
+      unit.state = 'walk';
+      unit.stateTime = 0;
+      unit.hitDone = false;
+    }
+  }
+
+  /** Lässt die Mörser-Knochen fliegen; beim Einschlag trifft es das Ziel oder den nächsten Gegner daneben. */
+  private updateMortarShells(dt: number): void {
+    const landed: MortarShell[] = [];
+    for (const shell of this.mortarShells) {
+      shell.age += dt;
+      // Der Knochen folgt seinem Ziel, solange es lebt.
+      const target = this.units.find((unit) => unit.uid === shell.targetUid && unit.hp > 0);
+      if (target) shell.toX = target.x;
+      if (shell.age >= shell.flight) landed.push(shell);
+    }
+    if (landed.length === 0) return;
+    this.mortarShells = this.mortarShells.filter((shell) => !landed.includes(shell));
+    for (const shell of landed) this.mortarImpact(shell);
+  }
+
+  private mortarImpact(shell: MortarShell): void {
+    const IMPACT_RADIUS = 60;
+    let victim = this.units.find((unit) => unit.uid === shell.targetUid && unit.hp > 0 && unit.state !== 'dead');
+    if (!victim) {
+      for (const unit of this.units) {
+        if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead') continue;
+        const distance = Math.abs(unit.x - shell.toX);
+        if (distance <= IMPACT_RADIUS && (!victim || distance < Math.abs(victim.x - shell.toX))) victim = unit;
+      }
+    }
+    this.addEffect('ring', shell.toX, -20, 0.45, '', '#fff3bf', 0, 0, 80);
+    this.addEffect('dust', shell.toX, 0, 0.5, '', '#d9c7a3');
+    this.events.push({ type: 'mortarImpact' });
+    const hit = resolveGuaranteedCrit(shell.damage);
+    if (victim) {
+      this.applyDamage(victim, hit, KNOCKBACK.distance, 'force');
+    } else if (shell.targetUid < 0 && Math.abs(shell.toX - (this.enemyBase.x - WORLD.baseHalfWidth)) < IMPACT_RADIUS) {
+      this.damageBase(this.enemyBase, hit.amount);
+    }
   }
 
   /** Druckwelle eines Bosses, läuft von x aus nach links über die Lane. */
   private emitBossWave(x: number, knockbackDistance: number, scale: number): void {
     this.shockwaves.push({
       side: 'enemy',
+      style: 'boss',
+      freezeSeconds: 0,
       x,
       speed: BOSS.shockwaveSpeed,
       damage: Math.round(BOSS.shockwaveDamage * scale),
@@ -492,6 +721,8 @@ export class GameEngine {
       waveTimer: def.shockwaveInterval ?? 0,
       slowTimer: 0,
       freezeTimer: 0,
+      weakenTimer: 0,
+      weakenAmount: 0,
       scale,
       summonTimer: def.summon?.interval ?? 0,
       hitsTaken: 0,
@@ -508,6 +739,8 @@ export class GameEngine {
     unit.hurtFlash = Math.max(0, unit.hurtFlash - dt);
     unit.slowTimer = Math.max(0, unit.slowTimer - dt);
     unit.freezeTimer = Math.max(0, unit.freezeTimer - dt);
+    unit.weakenTimer = Math.max(0, unit.weakenTimer - dt);
+    if (unit.weakenTimer <= 0) unit.weakenAmount = 0;
 
     // Wiederkehrende Druckwelle (Dr. Spritze), solange der Boss steht und nicht gerade fliegt.
     const interval = unit.def.shockwaveInterval;
@@ -643,7 +876,7 @@ export class GameEngine {
       if (targets.length > 0) launch(targets[0].x, -26 - (targets[0].def.hoverHeight ?? 0));
       else if (baseHit) launch(baseEdge(), -50);
       for (const target of targets) this.damageUnit(target, attacker);
-      if (baseHit) this.damageBase(this.opposingBase(attacker.side), attacker.damage);
+      if (baseHit) this.damageBase(this.opposingBase(attacker.side), this.attackDamage(attacker));
       return;
     }
 
@@ -656,8 +889,13 @@ export class GameEngine {
       this.damageUnit(nearest, attacker);
     } else if (baseHit) {
       launch(baseEdge(), -50);
-      this.damageBase(this.opposingBase(attacker.side), attacker.damage);
+      this.damageBase(this.opposingBase(attacker.side), this.attackDamage(attacker));
     }
+  }
+
+  /** Schaden eines Angriffs, gesenkt durch eine laufende Katzenminze-Schwächung. */
+  private attackDamage(attacker: Unit): number {
+    return Math.max(1, Math.round(attacker.damage * (1 - attacker.weakenAmount)));
   }
 
   private damageUnit(target: Unit, attacker: Unit): void {
@@ -672,7 +910,7 @@ export class GameEngine {
     }
     this.applyDamage(
       target,
-      resolveHit(attacker.def, attacker.damage, target.def, Math.random),
+      resolveHit(attacker.def, this.attackDamage(attacker), target.def, Math.random),
       KNOCKBACK.distance * attacker.def.knockbackPower,
       attacker.def.shovesOnHit ? 'shove' : 'none',
       isMassiveCounter(attacker.def, target.def),
@@ -692,13 +930,7 @@ export class GameEngine {
         target.slowTimer = Math.max(target.slowTimer, STATUS.slowSeconds * duration);
         this.addEffect('text', target.x, popupY, 0.7, 'LANGSAM', '#74c0fc', target.x, 0, 13);
       } else if (effect === 'freeze') {
-        target.freezeTimer = Math.max(target.freezeTimer, STATUS.freezeSeconds * duration);
-        // Ein laufender Angriff wird abgebrochen.
-        if (target.state === 'attack') {
-          target.state = 'walk';
-          target.stateTime = 0;
-          target.hitDone = false;
-        }
+        this.freezeUnit(target, STATUS.freezeSeconds);
         this.addEffect('text', target.x, popupY, 0.7, 'FROST!', '#a5d8ff', target.x, 0, 15);
       } else if (target.state !== 'knockback') {
         this.startKnockback(target, KNOCKBACK.distance, KNOCKBACK.height, KNOCKBACK.duration);
@@ -771,7 +1003,7 @@ export class GameEngine {
       this.startKnockback(target, KNOCKBACK.distance, KNOCKBACK.height, KNOCKBACK.duration);
       this.events.push({ type: 'death', side: target.side });
       if (target.side === 'enemy') {
-        const bounty = Math.round(ENEMIES[target.kind as EnemyId].bounty * (target.elite ? ELITE.bountyScale : 1));
+        const bounty = this.bountyFor(target);
         this.treats = Math.min(this.maxTreats, this.treats + bounty);
         this.enemiesDefeated++;
         this.addEffect('text', target.x, hitY - 34, 0.9, `+${bounty} 🦴`, '#8ce99a');
@@ -831,6 +1063,15 @@ export class GameEngine {
     }
   }
 
+  /** Leckerlis für einen besiegten Gegner; gegnerische Arena-Hunde bringen einen Teil ihrer Kosten. */
+  private bountyFor(target: Unit): number {
+    if (target.kind in ENEMIES) {
+      return Math.round(ENEMIES[target.kind as EnemyId].bounty * (target.elite ? ELITE.bountyScale : 1));
+    }
+    const cost = 'cost' in target.def && typeof target.def.cost === 'number' ? target.def.cost : 0;
+    return Math.round(cost * ARENA.bountyFactor);
+  }
+
   private removeFinishedUnits(): void {
     this.units = this.units.filter((unit) => !(unit.state === 'dead' && unit.stateTime >= DEATH_FADE));
   }
@@ -846,6 +1087,13 @@ export class GameEngine {
       this.finish('won', 'enemy');
     } else if (this.dogBase.hp <= 0) {
       this.finish('lost', 'dog');
+    } else if (this.mode === 'ARENA' && this.elapsed >= ARENA.duration) {
+      // Zeit um: Die Hütte mit dem größeren HP-Anteil gewinnt, bei Gleichstand der Verteidiger.
+      const ownShare = this.dogBase.hp / this.dogBase.maxHp;
+      const enemyShare = this.enemyBase.hp / this.enemyBase.maxHp;
+      this.addEffect('banner', 0, 0, 3, 'Zeit! Die Kampfrichter werten …', '#ffd43b');
+      if (ownShare > enemyShare) this.finish('won', 'enemy');
+      else this.finish('lost', 'dog');
     }
   }
 
@@ -855,6 +1103,7 @@ export class GameEngine {
     if (losingBase.hp <= 0) this.events.push({ type: 'baseDestroyed', side: losingSide });
     this.spawnQueue = [];
     this.shockwaves = [];
+    this.mortarShells = [];
     for (const unit of this.units) {
       if (unit.side === losingSide && unit.hp > 0) {
         unit.hp = 0;

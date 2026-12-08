@@ -83,6 +83,11 @@ export function resolveHit(
   return { amount, kind };
 }
 
+/** Garantierter Krit ohne Angreifer-Einheit (Knochen-Mörser): durchschlägt Panzerung immer. */
+export function resolveGuaranteedCrit(damage: number): HitResult {
+  return { amount: Math.max(1, Math.round(damage * CRIT_MULTIPLIER)), kind: 'crit' };
+}
+
 /** Schaden ohne Angreifer-Einheit (Schall- und Druckwellen): Panzerung gilt, Fähigkeiten nicht. */
 export function resolveWaveHit(damage: number, target: UnitDef): HitResult {
   if (target.traits.includes('ARMORED')) return { amount: 1, kind: 'blocked' };

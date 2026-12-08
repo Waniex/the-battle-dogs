@@ -7,7 +7,7 @@ import { WorldMap, currentStage } from './components/WorldMap';
 import { UnitIcon } from './components/UnitIcon';
 import { UpgradeScreen } from './components/UpgradeScreen';
 import { TRAIT_INFO, describeAbility } from './game/combat';
-import { DECK_SIZE, DOGS, DOG_ORDER, ENEMIES, getDogDef } from './game/config';
+import { DECK_SIZE, DOGS, DOG_ORDER, DOG_TAG_INFO, DOG_TAG_ORDER, ENEMIES, getDogDef } from './game/config';
 import { DOJO, DOJO_ARENA, DOJO_RANKS, dojoRankForScore } from './game/dojo';
 import { pullCapsules, type PullResult } from './game/gacha';
 import {
@@ -15,31 +15,60 @@ import {
   activeForms,
   applyBattleReward,
   applyDojoReport,
+  applyEventReward,
+  applyArenaResult,
+  battleAttachment,
+  claimSeasonReward,
+  computeArenaResult,
+  defenseSnapshot,
+  recordSeasonRun,
+  seasonRecordFor,
+  setArenaDefense,
+  syncArenaRating,
   battleBonuses,
   battleUpgrades,
   computeBattleReward,
   computeDojoReport,
+  computeEventReward,
   createDefaultProgress,
   dogStatMultiplier,
   moveDeckDog,
+  purchaseAttachmentUpgrade,
   purchaseUpgrade,
   redeemSpare,
+  selectAttachment,
   setDeck,
   setDogForm,
   setKennelName,
   toggleDeckDog,
   totalDogLevel,
+  unlockTrueForm,
   type BattleReward,
   type DojoReport,
   type Progress,
   type UpgradeKey,
 } from './game/progress';
 import { SoundManager } from './game/SoundManager';
-import { stageEnemies, stageTraitShare, stageTraits, type StageDef } from './data/stages';
-import type { DogForm, DogId, EnemyId, WorldNumber } from './game/types';
+import { stageEnemies, stageTraitShare, stageTraits, type ArenaDef, type StageDef } from './data/stages';
+import { ArenaScreen, DefenseRow } from './components/ArenaScreen';
+import { SeasonScreen, pendingSeasons } from './components/SeasonScreen';
+import { arenaStage, defenseHouseLevel, type ArenaOpponent, type ArenaResult } from './game/arena';
+import {
+  isDogAllowed,
+  seasonBonuses,
+  seasonDeckError,
+  seasonId,
+  seasonRule,
+  type SeasonReward,
+} from './game/season';
+import { recordBattle, saveDefense } from './lib/arena';
+import { submitSeasonScore } from './lib/season';
+import type { AttachmentId, DogForm, DogId, EnemyId, WorldNumber } from './game/types';
 import { bestDojoRun, submitDojoScore } from './lib/leaderboard';
 import { AuthModal, CloudConflictDialog } from './components/AuthModal';
 import { DailyRewardModal } from './components/DailyRewardModal';
+import { EventCalendar } from './components/EventCalendar';
+import { EVENT_INFO, WEEKDAY_EVENTS, dojoBoneFactor, weekdayOf, type EventStageDef, type Weekday } from './data/events';
 import { DAILY_DAYS, canClaimDaily, claimDaily, localDateString, type DailyClaim } from './game/daily';
 import { currentAccount, onAccountChange, signOut, type PlayerAccount } from './lib/auth';
 import { isCloudConfigured } from './lib/supabaseClient';
@@ -53,13 +82,45 @@ import {
   type CloudSyncStatus,
 } from './storage';
 
+/** Wogegen gekämpft wird: Kampagnen-Stage, Event-Kampf, Dojo, Saison-Dojo oder ein Arena-Gegner. */
+type BattleTarget =
+  | { kind: 'stage'; stage: StageDef }
+  | { kind: 'event'; event: EventStageDef }
+  | { kind: 'dojo' }
+  | { kind: 'season' }
+  | { kind: 'arena'; opponent: ArenaOpponent; arena: ArenaDef };
+
 type Screen =
   | { name: 'map' }
   | { name: 'upgrades' }
   | { name: 'gacha' }
-  | { name: 'prep'; stage: StageDef | null }
-  | { name: 'battle'; stage: StageDef }
-  | { name: 'dojo' };
+  | { name: 'events' }
+  | { name: 'arena' }
+  | { name: 'season' }
+  | { name: 'prep'; target: BattleTarget }
+  | { name: 'battle'; target: BattleTarget };
+
+function targetKey(target: BattleTarget): string {
+  if (target.kind === 'stage') return target.stage.id;
+  if (target.kind === 'event') return target.event.id;
+  if (target.kind === 'arena') return `arena-${target.opponent.id}`;
+  return target.kind;
+}
+
+function targetArena(target: BattleTarget): ArenaDef {
+  if (target.kind === 'stage') return target.stage;
+  if (target.kind === 'event') return target.event;
+  if (target.kind === 'arena') return target.arena;
+  return DOJO_ARENA;
+}
+
+/** Wohin „Zurück" bzw. das Kampfende führt. */
+function targetHome(target: BattleTarget): { screen: Screen; label: string } {
+  if (target.kind === 'event') return { screen: { name: 'events' }, label: 'Zum Kalender' };
+  if (target.kind === 'arena') return { screen: { name: 'arena' }, label: 'Zur Arena' };
+  if (target.kind === 'season') return { screen: { name: 'season' }, label: 'Zur Saison' };
+  return { screen: { name: 'map' }, label: 'Zur Karte' };
+}
 
 function formatDate(iso: string): string {
   const date = new Date(iso);
@@ -68,7 +129,14 @@ function formatDate(iso: string): string {
     : '–';
 }
 
-const NO_REWARD: BattleReward = { xp: 0, bones: 0, firstClear: false, unlockedDog: null, treasure: null };
+const NO_REWARD: BattleReward = {
+  xp: 0,
+  bones: 0,
+  firstClear: false,
+  unlockedDog: null,
+  treasure: null,
+  dogTags: {},
+};
 
 /** Ton an/aus für die Menüs, oben rechts über jedem Bildschirm. */
 function MuteButton({ muted, onToggle }: { muted: boolean; onToggle: () => void }) {
@@ -97,6 +165,9 @@ const ENEMY_ORDER: EnemyId[] = [
   'oberkater',
   'drspritze',
   'imperator',
+  'crazed_dackel_boss',
+  'crazed_mops_boss',
+  'crazed_windhund_boss',
 ];
 const ENEMY_NOTES: Record<EnemyId, string> = {
   wollmaus: 'Schnell und schwach, kommt in Rudeln.',
@@ -110,6 +181,9 @@ const ENEMY_NOTES: Record<EnemyId, string> = {
   ninjakater: 'Blitzschnell und weicht jedem 3. Treffer aus. Flächenangriffe und Katzen-Konter helfen.',
   laserdrohne: 'Schießt aus großer Höhe und Distanz; getroffene Hunde werden oft langsamer.',
   imperator: 'Endboss. Druckwellen alle 11 Sekunden und ruft regelmäßig Ninja-Kater herbei.',
+  crazed_dackel_boss: 'Wochenend-Boss. Rasend schnell, beißt pausenlos und weicht jedem 4. Treffer aus.',
+  crazed_mops_boss: 'Wochenend-Boss. Schubst ganze Hunde-Reihen mit Flächenangriffen zurück. Fernkämpfer helfen.',
+  crazed_windhund_boss: 'Wochenend-Boss. Schnellster Gegner im Spiel, weicht jedem 3. Treffer aus. Flächenangriffe!',
 };
 
 export default function App() {
@@ -126,6 +200,13 @@ export default function App() {
     setProgress(next);
     saveProgress(next);
   }, []);
+
+  // ---------------------------------------------------------------- Event-Kalender
+  /** Simulierter Wochentag zum Testen der Events; null = echter Kalender. Wird nicht gespeichert. */
+  const [simulatedDay, setSimulatedDay] = useState<Weekday | null>(null);
+  const eventDay: Weekday = simulatedDay ?? weekdayOf(new Date());
+  const eventDayRef = useRef(eventDay);
+  eventDayRef.current = eventDay;
 
   // ---------------------------------------------------------------- Tagesbelohnung
   const today = localDateString(new Date());
@@ -297,11 +378,100 @@ export default function App() {
     [commit, syncCloud],
   );
 
-  const handleDojoEnd = useCallback(
-    (score: number, wave: number): DojoReport => {
+  const handleEventEnd = useCallback(
+    (event: EventStageDef, won: boolean, enemyBaseHpRatio: number): BattleReward => {
       const current = progressRef.current;
-      const report = computeDojoReport(current, score, wave, current.deck, new Date().toISOString());
-      const next = applyDojoReport(current, report);
+      const reward = computeEventReward(current, event, won, enemyBaseHpRatio);
+      const next = applyEventReward(current, reward);
+      commit(next);
+      if (won) syncCloud(next);
+      if (reward.unlockedDog) sound.capsuleOpen('ultra');
+      return reward;
+    },
+    [commit, sound, syncCloud],
+  );
+
+  // ---------------------------------------------------------------- Zwinger-Arena
+
+  const handleSetArenaDefense = useCallback(
+    (defense: DogId[]) => {
+      const next = setArenaDefense(progressRef.current, defense);
+      if (next) commit(next);
+    },
+    [commit],
+  );
+
+  const handleArenaRatingSynced = useCallback(
+    (rating: number) => {
+      const next = syncArenaRating(progressRef.current, rating);
+      if (next !== progressRef.current) commit(next);
+    },
+    [commit],
+  );
+
+  /**
+   * Wertet einen Arena-Kampf: angemeldet über den Server (der Server lehnt ab, wenn kein Team hochgeladen ist),
+   * sonst lokal. Danach wird das eigene Team mit den aktuellen Leveln neu hochgeladen.
+   */
+  const handleArenaEnd = useCallback(
+    async (opponent: ArenaOpponent, won: boolean): Promise<ArenaResult> => {
+      let serverRating: number | null = null;
+      const current = accountRef.current;
+      if (isCloudConfigured && current) {
+        try {
+          serverRating = await recordBattle(won);
+        } catch {
+          serverRating = null;
+        }
+      }
+      const latest = progressRef.current;
+      const result = computeArenaResult(latest, opponent.rating, won, serverRating);
+      const next = applyArenaResult(latest, result);
+      commit(next);
+      syncCloud(next);
+      if (serverRating !== null && current && next.kennelName && next.arenaDefense.length > 0) {
+        void saveDefense(current.id, next.kennelName, defenseSnapshot(next)).catch(() => undefined);
+      }
+      return result;
+    },
+    [commit, syncCloud],
+  );
+
+  // ---------------------------------------------------------------- Dojo-Saisons
+
+  const handleClaimSeason = useCallback(
+    (season: string, reward: SeasonReward) => {
+      const next = claimSeasonReward(progressRef.current, season, reward);
+      if (!next) return;
+      sound.unlock();
+      sound.capsuleOpen(reward.tier === 'top10' ? 'ultra' : 'super');
+      commit(next);
+      syncCloud(next);
+    },
+    [commit, sound, syncCloud],
+  );
+
+  const handleDojoEnd = useCallback(
+    (score: number, wave: number, season = false): DojoReport => {
+      const current = progressRef.current;
+      const report = computeDojoReport(
+        current,
+        score,
+        wave,
+        current.deck,
+        new Date().toISOString(),
+        dojoBoneFactor(eventDayRef.current),
+      );
+      let next = applyDojoReport(current, report);
+      if (season) {
+        const record = { season: seasonId(new Date()), score: report.score, wave, deck: [...current.deck] };
+        next = recordSeasonRun(next, record);
+        const best = seasonRecordFor(next, record.season);
+        const account = accountRef.current;
+        if (best && account && next.kennelName) {
+          void submitSeasonScore(account.id, next.kennelName, best).catch(() => undefined);
+        }
+      }
       commit(next);
       // Ein Dojo-Durchgang endet immer mit Wertung und Belohnung, daher wie ein Sieg synchronisieren.
       syncCloud(next);
@@ -345,6 +515,38 @@ export default function App() {
     (id: DogId, form: DogForm) => {
       const next = setDogForm(progressRef.current, id, form);
       if (next) commit(next);
+    },
+    [commit],
+  );
+
+  const handleUnlockTrueForm = useCallback(
+    (id: DogId) => {
+      const next = unlockTrueForm(progressRef.current, id);
+      if (next) {
+        sound.unlock();
+        sound.capsuleOpen('ultra');
+        commit(next);
+        syncCloud(next);
+      }
+    },
+    [commit, sound, syncCloud],
+  );
+
+  const handleUpgradeAttachment = useCallback(
+    (id: AttachmentId) => {
+      const next = purchaseAttachmentUpgrade(progressRef.current, id);
+      if (next) {
+        sound.unlock();
+        sound.handle({ type: 'upgrade' });
+        commit(next);
+      }
+    },
+    [commit, sound],
+  );
+
+  const handleSelectAttachment = useCallback(
+    (id: AttachmentId) => {
+      commit(selectAttachment(progressRef.current, id));
     },
     [commit],
   );
@@ -407,62 +609,197 @@ export default function App() {
     />
   );
 
-  if (screen.name === 'battle' || screen.name === 'dojo') {
-    const stage = screen.name === 'battle' ? screen.stage : null;
+  if (screen.name === 'battle') {
+    const target = screen.target;
+    const home = targetHome(target);
+    const rule = seasonRule(new Date());
+    const mode = target.kind === 'dojo' || target.kind === 'season' ? 'DOJO' : target.kind === 'arena' ? 'ARENA' : 'CAMPAIGN';
     return (
       <main className="min-h-screen bg-amber-50">
         <GameScreen
-          key={stage ? stage.id : 'dojo'}
+          key={targetKey(target)}
           sound={sound}
-          mode={stage ? 'CAMPAIGN' : 'DOJO'}
-          stage={stage ?? DOJO_ARENA}
+          mode={mode}
+          stage={targetArena(target)}
           upgrades={battleUpgrades(progress)}
           deck={progress.deck}
           forms={activeForms(progress)}
-          bonuses={battleBonuses(progress)}
-          onBattleEnd={(won, ratio) => (stage ? handleBattleEnd(stage, won, ratio) : NO_REWARD)}
-          onDojoEnd={handleDojoEnd}
-          onExit={() => setScreen({ name: 'map' })}
+          bonuses={target.kind === 'season' ? seasonBonuses(rule, battleBonuses(progress)) : battleBonuses(progress)}
+          attachment={battleAttachment(progress)}
+          arenaDefense={target.kind === 'arena' ? target.opponent.defense : undefined}
+          onBattleEnd={(won, ratio) => {
+            if (target.kind === 'stage') return handleBattleEnd(target.stage, won, ratio);
+            if (target.kind === 'event') return handleEventEnd(target.event, won, ratio);
+            return NO_REWARD;
+          }}
+          onDojoEnd={(score, wave) => handleDojoEnd(score, wave, target.kind === 'season')}
+          onArenaEnd={target.kind === 'arena' ? (won) => handleArenaEnd(target.opponent, won) : undefined}
+          exitLabel={home.label}
+          onExit={() => setScreen(home.screen)}
         />
       </main>
     );
   }
 
   if (screen.name === 'prep') {
-    const stage = screen.stage;
-    const arena = stage ?? DOJO_ARENA;
-    const cleared = stage ? progress.clearedStages.includes(stage.id) : false;
+    const target = screen.target;
+    const arena = targetArena(target);
+    const home = targetHome(target);
+    const forms = activeForms(progress);
+    const rule = seasonRule(new Date());
+    let title: string;
+    let subtitle: string;
+    let info: string;
+    let startLabel = 'Kampf starten';
+    if (target.kind === 'stage') {
+      const { stage } = target;
+      title = `Stage ${stage.world}-${stage.number} · ${stage.name}`;
+      subtitle = stage.subtitle;
+      info = progress.clearedStages.includes(stage.id)
+        ? `Sieg: ⭐ ${stage.xpReward} XP · 🦴 ${stage.boneReward}`
+        : `Erster Sieg: ⭐ ${stage.xpReward * 2} XP · 🦴 ${stage.boneReward * 2}`;
+    } else if (target.kind === 'event') {
+      const { event } = target;
+      title = `${EVENT_INFO[event.kind].icon} ${event.name}`;
+      subtitle = event.subtitle;
+      const tagText = DOG_TAG_ORDER.filter((kind) => (event.tagDrops[kind] ?? 0) > 0)
+        .map((kind) => `${event.tagDrops[kind]}× ${DOG_TAG_INFO[kind].name.replace('-Marke', '')}`)
+        .join(', ');
+      const unlock =
+        event.crazedDog && !progress.crazedDogs.includes(event.crazedDog)
+          ? ` · Erster Sieg: ${getDogDef(event.crazedDog, 'normal').name} freischalten`
+          : '';
+      info = `Sieg: ⭐ ${event.xpReward} XP · 🦴 ${event.boneReward}${tagText ? ` · 🏷️ ${tagText}` : ''}${unlock}`;
+    } else if (target.kind === 'arena') {
+      const { opponent } = target;
+      title = `⚔️ Arena gegen ${opponent.name}`;
+      subtitle = `${opponent.ai ? 'KI-Rudel' : 'Verteidigungs-Team eines Spielers'} mit Hütten-Stufe ${defenseHouseLevel(
+        opponent.defense,
+      )}. Die gegnerische Hütte schickt ihre Hunde der Reihe nach, sobald sie genug Leckerlis hat.`;
+      info = `🏆 ${progress.arenaRating} gegen ${opponent.rating} · Sieg +25, Niederlage −15`;
+    } else if (target.kind === 'season') {
+      title = `🏆 Saison-Dojo ${seasonId(new Date())}`;
+      subtitle = `Regel ${rule.id}: ${rule.name}. ${rule.description}`;
+      const record = seasonRecordFor(progress, seasonId(new Date()));
+      info = `Saison-Bestwert: ${record ? record.score.toLocaleString('de-DE') : '–'} Punkte`;
+      startLabel = 'Saison-Dojo betreten';
+    } else {
+      title = '🥋 Hundeschul-Dojo';
+      subtitle = `${DOJO.duration / 60} Minuten, jede Welle ein anderes Attribut. Ein ausgewogenes Deck holt die meisten Punkte.`;
+      const factor = dojoBoneFactor(eventDay);
+      info = `Rekord: ${progress.dojoHighscore.toLocaleString('de-DE')} Punkte${
+        factor > 1 ? ` · Dojo-Boost: ${factor}× Knochen!` : ''
+      }`;
+      startLabel = 'Dojo betreten';
+    }
+    const isArena = target.kind === 'arena';
     return (
       <div className="min-h-screen bg-amber-50">
         {muteBar}
         {conflictDialog}
         <PrepScreen
           progress={progress}
-          title={stage ? `Stage ${stage.world}-${stage.number} · ${stage.name}` : '🥋 Hundeschul-Dojo'}
-          subtitle={
-            stage
-              ? stage.subtitle
-              : `${DOJO.duration / 60} Minuten, jede Welle ein anderes Attribut. Ein ausgewogenes Deck holt die meisten Punkte.`
-          }
+          title={title}
+          subtitle={subtitle}
           theme={arena.theme}
-          traits={stageTraits(arena)}
-          importance={stageTraitShare(arena)}
-          enemies={stageEnemies(arena)}
-          info={
-            stage
-              ? cleared
-                ? `Sieg: ⭐ ${stage.xpReward} XP · 🦴 ${stage.boneReward}`
-                : `Erster Sieg: ⭐ ${stage.xpReward * 2} XP · 🦴 ${stage.boneReward * 2}`
-              : `Rekord: ${progress.dojoHighscore.toLocaleString('de-DE')} Punkte`
+          traits={isArena ? [] : stageTraits(arena)}
+          importance={isArena ? {} : stageTraitShare(arena)}
+          enemies={isArena ? [] : stageEnemies(arena)}
+          radar={
+            target.kind === 'arena' ? (
+              <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+                <h2 className="text-lg font-black">Gegnerisches Verteidigungs-Team</h2>
+                <p className="mb-2 text-xs font-semibold text-stone-600">
+                  In dieser Reihenfolge schickt die Hütte von {target.opponent.name} ihre Hunde los. Hunde haben keine
+                  Attribute, hier zählen reine Stärke, Reichweite und Tempo.
+                </p>
+                <DefenseRow defense={target.opponent.defense} size="h-14" />
+              </section>
+            ) : undefined
           }
-          startLabel={stage ? 'Kampf starten' : 'Dojo betreten'}
+          blockedReason={target.kind === 'season' ? seasonDeckError(rule, progress.deck, forms) : null}
+          eligible={target.kind === 'season' ? (id) => isDogAllowed(rule, id, forms[id]) : undefined}
+          backLabel={home.label}
+          info={info}
+          startLabel={startLabel}
           onToggle={handleToggleDeck}
           onMove={handleMoveDeck}
           onSetDeck={handleSetDeck}
+          onSelectAttachment={handleSelectAttachment}
           onStart={() => {
             sound.unlock();
-            setScreen(stage ? { name: 'battle', stage } : { name: 'dojo' });
+            setScreen({ name: 'battle', target });
           }}
+          onBack={() => setScreen(home.screen)}
+        />
+      </div>
+    );
+  }
+
+  if (screen.name === 'arena') {
+    return (
+      <div className="min-h-screen bg-amber-50">
+        {muteBar}
+        {conflictDialog}
+        {authOpen && !conflict && (
+          <AuthModal
+            configured={isCloudConfigured}
+            account={account}
+            syncStatus={syncStatus}
+            onSignedIn={handleSignedIn}
+            onSignOut={handleSignOut}
+            onSyncNow={() => syncCloud(progressRef.current)}
+            kennelName={progress.kennelName}
+            onSetKennelName={handleSetKennelName}
+            onClose={() => setAuthOpen(false)}
+          />
+        )}
+        <ArenaScreen
+          progress={progress}
+          account={account}
+          online={isCloudConfigured}
+          onSetDefense={handleSetArenaDefense}
+          onRatingSynced={handleArenaRatingSynced}
+          onChallenge={(opponent) =>
+            setScreen({ name: 'prep', target: { kind: 'arena', opponent, arena: arenaStage(opponent) } })
+          }
+          onRequestLogin={() => setAuthOpen(true)}
+          onBack={() => setScreen({ name: 'map' })}
+        />
+      </div>
+    );
+  }
+
+  if (screen.name === 'season') {
+    return (
+      <div className="min-h-screen bg-amber-50">
+        {muteBar}
+        {conflictDialog}
+        <SeasonScreen
+          progress={progress}
+          account={account}
+          online={isCloudConfigured}
+          onPrepare={() => setScreen({ name: 'prep', target: { kind: 'season' } })}
+          onClaim={handleClaimSeason}
+          onBack={() => setScreen({ name: 'map' })}
+        />
+      </div>
+    );
+  }
+
+  if (screen.name === 'events') {
+    return (
+      <div className="min-h-screen bg-amber-50">
+        {muteBar}
+        {conflictDialog}
+        <EventCalendar
+          progress={progress}
+          now={new Date()}
+          weekday={eventDay}
+          simulated={simulatedDay}
+          onSimulate={setSimulatedDay}
+          onPrepare={(event) => setScreen({ name: 'prep', target: { kind: 'event', event } })}
+          onOpenDojo={() => setScreen({ name: 'prep', target: { kind: 'dojo' } })}
           onBack={() => setScreen({ name: 'map' })}
         />
       </div>
@@ -478,6 +815,9 @@ export default function App() {
           progress={progress}
           onPurchase={handlePurchase}
           onSetForm={handleSetForm}
+          onUnlockTrueForm={handleUnlockTrueForm}
+          onUpgradeAttachment={handleUpgradeAttachment}
+          onSelectAttachment={handleSelectAttachment}
           onReset={() => commit(createDefaultProgress())}
           onBack={() => setScreen({ name: 'map' })}
         />
@@ -503,8 +843,9 @@ export default function App() {
 
   const spareCount = DOG_ORDER.reduce((sum, id) => sum + progress.spares[id], 0);
   // Der exklusive Stempelkarten-Hund zählt nicht zu den Hunden aus Stages und Kapseln.
-  const missingDogs = DOG_ORDER.filter((id) => DOGS[id].rarity !== 'exclusive' && !progress.owned.includes(id)).length;
+  const missingDogs = DOG_ORDER.filter((id) => DOGS[id].rarity !== 'exclusive' && DOGS[id].rarity !== 'crazed' && !progress.owned.includes(id)).length;
   const dailyReady = canClaimDaily(progress, today);
+  const seasonRewardReady = pendingSeasons(progress, new Date()).length > 0;
   const cloudLabel = account
     ? syncStatus.state === 'syncing'
       ? '☁️ Synchronisiere …'
@@ -602,6 +943,55 @@ export default function App() {
         <BigButton onClick={() => setScreen({ name: 'gacha' })}>
           {spareCount > 0 ? `Kapseln (${spareCount} Duplikate)` : 'Kapseln'}
         </BigButton>
+        <button
+          type="button"
+          onClick={() => setScreen({ name: 'events' })}
+          className="flex items-center gap-2 rounded-xl border-4 border-stone-900 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
+          style={{ backgroundColor: EVENT_INFO[WEEKDAY_EVENTS[eventDay]].color }}
+        >
+          <span className="text-2xl" aria-hidden>
+            📅
+          </span>
+          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+            <span className="block text-lg">Event-Kalender</span>
+            <span className="block text-xs">
+              Heute: {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].icon} {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].name}
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setScreen({ name: 'arena' })}
+          className="flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-orange-400 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
+        >
+          <span className="text-2xl" aria-hidden>
+            ⚔️
+          </span>
+          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+            <span className="block text-lg">Zwinger-Arena</span>
+            <span className="block text-xs tabular-nums">🏆 {progress.arenaRating} Arena-Punkte</span>
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setScreen({ name: 'season' })}
+          className="relative flex items-center gap-2 rounded-xl border-4 border-stone-900 bg-fuchsia-500 px-4 py-2 text-left font-black text-white shadow-[0_4px_0_0_#1c1917] transition hover:brightness-110 active:translate-y-1 active:shadow-none"
+        >
+          <span className="text-2xl" aria-hidden>
+            🏆
+          </span>
+          <span className="leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+            <span className="block text-lg">Dojo-Saison</span>
+            <span className="block text-xs">
+              {seasonId(new Date())} · Regel {seasonRule(new Date()).id}: {seasonRule(new Date()).name}
+            </span>
+          </span>
+          {seasonRewardReady && (
+            <span className="absolute -right-2 -top-2 grid h-6 w-6 animate-bounce place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-xs font-black text-white">
+              !
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Kartenansicht */}
@@ -609,7 +999,7 @@ export default function App() {
         progress={progress}
         world={mapWorld}
         onWorldChange={setMapWorld}
-        onPrepare={(stage) => setScreen({ name: 'prep', stage })}
+        onPrepare={(stage) => setScreen({ name: 'prep', target: { kind: 'stage', stage } })}
       />
 
       {/* Hundeschul-Dojo: 3-Minuten-Endlosmodus */}
@@ -669,7 +1059,12 @@ export default function App() {
             Rekord: {progress.dojoHighscore.toLocaleString('de-DE')} Punkte
             <div className="text-xs font-bold text-stone-600">{dojoRank.name}</div>
           </div>
-          <BigButton onClick={() => setScreen({ name: 'prep', stage: null })}>Dojo vorbereiten</BigButton>
+          <BigButton onClick={() => setScreen({ name: 'prep', target: { kind: 'dojo' } })}>Dojo vorbereiten</BigButton>
+          {dojoBoneFactor(eventDay) > 1 && (
+            <span className="animate-pulse rounded-lg border-2 border-stone-900 bg-pink-400 px-2 py-0.5 text-xs font-black text-white">
+              🥋 Dojo-Boost: {dojoBoneFactor(eventDay)}× Knochen
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setLeaderboardOpen(true)}
@@ -740,7 +1135,7 @@ export default function App() {
               const canToggle = inDeck ? progress.deck.length > 1 : progress.deck.length < DECK_SIZE;
               return (
                 <li key={id} className={`flex items-center gap-3 ${inDeck ? '' : 'opacity-70'}`}>
-                  <UnitIcon kind={id} evolved={form === 'evolved'} className="h-12 w-auto shrink-0" />
+                  <UnitIcon kind={id} form={form} className="h-12 w-auto shrink-0" />
                   <div className="min-w-0 flex-1 text-sm">
                     <div className="font-black">
                       {def.name} · Level {progress.upgrades.dogs[id]}
@@ -797,8 +1192,9 @@ export default function App() {
             ))}
           </ul>
           <p className="mt-3 text-sm font-semibold text-stone-600">
-            Leckerlis füllen sich von selbst. Mit dem Fressnapf (Taste Q) steigen Tempo und Lager. Die
-            Bell-Kanone (Taste W) lädt 30 Sekunden und fegt dann alle Gegner zurück. Mit P pausierst du.
+            Leckerlis füllen sich von selbst. Mit dem Fressnapf (Taste Q) steigen Tempo und Lager. Der
+            Hütten-Aufsatz (Taste W) lädt sich auf und hilft dann gegen alle Gegner: Kanone, Hydrant, Katzenminze
+            oder Mörser, auswählbar vor jedem Kampf. Mit P pausierst du.
           </p>
         </section>
       </div>

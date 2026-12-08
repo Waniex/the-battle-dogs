@@ -1,11 +1,23 @@
 import { TRAIT_INFO } from './combat';
-import { CANNON, ELITE, WORLD } from './config';
+import { ELITE, WORLD } from './config';
 import { DEATH_FADE_DURATION, GameEngine } from './GameEngine';
 import { SPRITE_HEIGHT, drawSprite } from './sprites';
 import { STAGES, type StageTheme } from '../data/stages';
-import type { Base, Effect, GameEvent, Shockwave, Unit } from './types';
+import type { AttachmentId, Base, Effect, GameEvent, MortarShell, Shockwave, Unit } from './types';
 
 const OUTLINE = '#2b2118';
+
+/** Farben einer Hundehütte; die Rivalen-Hütte in der Arena ist gespiegelt und anders gestrichen. */
+interface HouseColors {
+  walls: string;
+  planks: string;
+  roof: string;
+  flag: string;
+  mirrored: boolean;
+}
+
+const OWN_HOUSE: HouseColors = { walls: '#e8a55a', planks: '#c98538', roof: '#e03131', flag: '#339af0', mirrored: false };
+const RIVAL_HOUSE: HouseColors = { walls: '#9c88d6', planks: '#7b68b8', roof: '#495057', flag: '#f03e3e', mirrored: true };
 /** So weit ragen die Hintergrund-Ebenen über den Rand, damit beim Wackeln keine Lücken entstehen. */
 const BLEED = 40;
 
@@ -65,8 +77,11 @@ export class Renderer {
   /** Reagiert auf Engine-Ereignisse, die rein optische Folgen haben (Bildschirmwackeln). */
   onEvent(event: GameEvent): void {
     switch (event.type) {
-      case 'cannon':
-        this.shake(8, 0.4);
+      case 'tower':
+        this.shake(event.attachment === 'mortar' ? 4 : 8, 0.4);
+        break;
+      case 'mortarImpact':
+        this.shake(10, 0.35);
         break;
       case 'boss':
         this.shake(11, 0.55);
@@ -103,13 +118,20 @@ export class Renderer {
     ctx.save();
     ctx.translate(camX, camY);
     this.drawMeadow();
-    this.drawDogHouse(engine.dogBase, Math.min(1, engine.cannonCharge / CANNON.chargeSeconds));
+    this.drawDogHouse(
+      engine.dogBase,
+      engine.setup.attachment.id,
+      Math.min(1, engine.towerCharge / engine.towerChargeSeconds),
+    );
     if (engine.enemyBase.invincible) this.drawScratchTree(engine.enemyBase);
+    // Arena: Gegenüber steht die Hütte eines anderen Rudels, gespiegelt und in Rivalen-Farben.
+    else if (engine.mode === 'ARENA') this.drawDogHouse(engine.enemyBase, null, 0, RIVAL_HOUSE);
     else this.drawVacuumFortress(engine.enemyBase);
 
     const sorted = [...engine.units].sort((a, b) => a.depth - b.depth);
     for (const unit of sorted) this.drawUnit(unit);
     for (const wave of engine.shockwaves) this.drawShockwave(wave);
+    for (const shell of engine.mortarShells) this.drawMortarShell(shell);
     for (const effect of engine.effects) this.drawEffect(effect);
     ctx.restore();
 
@@ -497,11 +519,15 @@ export class Renderer {
     this.drawSmoke(sign * 8, top, puffs, base.hp <= 0 ? 1.4 : 1);
   }
 
-  /** Bogenförmige Wellenfront: blau für die Bell-Kanone, rot für die Druckwelle des Bosses. */
+  /** Bogenförmige Wellenfront: hellblau für die Bell-Kanone, rot für den Boss; Wasser als Gischtwand. */
   private drawShockwave(wave: Shockwave): void {
+    if (wave.style === 'water') {
+      this.drawWaterWave(wave);
+      return;
+    }
     const ctx = this.ctx;
     const direction = wave.side === 'dog' ? 1 : -1;
-    const color = wave.side === 'dog' ? '116,192,252' : '255,107,107';
+    const color = wave.style === 'sound' ? '116,192,252' : '255,107,107';
     const centerY = WORLD.groundY - 60;
     ctx.save();
     ctx.lineCap = 'round';
@@ -528,7 +554,89 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawCannon(charge: number): void {
+  /** Wasserwand des Hydranten: eisblaue Gischt mit Frostfunken, darunter eine nasse Spur. */
+  private drawWaterWave(wave: Shockwave): void {
+    const ctx = this.ctx;
+    const top = WORLD.groundY - 120;
+    const bottom = WORLD.groundY + 8;
+    ctx.save();
+    const trail = ctx.createLinearGradient(wave.x - 140, 0, wave.x, 0);
+    trail.addColorStop(0, 'rgba(165,216,255,0)');
+    trail.addColorStop(1, 'rgba(165,216,255,0.45)');
+    ctx.fillStyle = trail;
+    ctx.fillRect(wave.x - 140, top + 40, 140, bottom - top - 40);
+    // Gischtkamm aus Tropfenkreisen
+    for (let i = 0; i < 9; i++) {
+      const y = top + i * ((bottom - top) / 8);
+      const bulge = Math.sin(this.time * 14 + i * 1.3) * 6;
+      ctx.beginPath();
+      ctx.arc(wave.x + bulge - Math.abs(i - 4) * 5, y, 13 - Math.abs(i - 4), 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? '#74c0fc' : '#a5d8ff';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#1c7ed6';
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 6; i++) {
+      const fx = wave.x - 20 - ((this.time * 120 + i * 37) % 110);
+      const fy = top + 20 + ((i * 53) % (bottom - top - 30));
+      ctx.beginPath();
+      ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /** Knochen des Mörsers auf seiner Flugbahn, mit Schatten am Boden. */
+  private drawMortarShell(shell: MortarShell): void {
+    const ctx = this.ctx;
+    const t = Math.min(1, shell.age / shell.flight);
+    const x = shell.fromX + (shell.toX - shell.fromX) * t;
+    const startY = WORLD.groundY - 130;
+    const endY = WORLD.groundY - 20;
+    const y = startY + (endY - startY) * t - Math.sin(t * Math.PI) * 170;
+    ctx.save();
+    ctx.globalAlpha = 0.25 + t * 0.35;
+    ctx.beginPath();
+    ctx.ellipse(shell.toX, WORLD.groundY + 6, 10 + t * 18, 4 + t * 3, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#2b2118';
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(t * 12);
+    this.drawBoneShape(16, '#fff9db');
+    ctx.restore();
+  }
+
+  /** Comic-Knochen um den Ursprung, length = Gesamtlänge. */
+  private drawBoneShape(length: number, fill: string): void {
+    const ctx = this.ctx;
+    const half = length / 2;
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2;
+    for (const [cx, cy] of [
+      [-half, -3.5],
+      [-half, 3.5],
+      [half, -3.5],
+      [half, 3.5],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.rect(-half, -3, length, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillRect(-half - 1, -2.4, length + 2, 4.8);
+  }
+
+  /** Aufsatz auf dem Hüttendach; leuchtet und pulsiert, sobald er voll geladen ist. */
+  private drawAttachment(id: AttachmentId, charge: number): void {
     const ctx = this.ctx;
     const ready = charge >= 1;
     const pulse = ready ? 1 + Math.sin(this.time * 8) * 0.06 : 1;
@@ -542,6 +650,133 @@ export class Renderer {
       ctx.fillStyle = `rgba(255,212,59,${0.3 + Math.sin(this.time * 8) * 0.15})`;
       ctx.fill();
     }
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2.5;
+    switch (id) {
+      case 'bell':
+        this.drawBellHorn(charge, ready);
+        break;
+      case 'hydrant':
+        this.drawHydrant(charge, ready);
+        break;
+      case 'catnip':
+        this.drawCatapult(charge, ready);
+        break;
+      case 'mortar':
+        this.drawMortarTube(charge, ready);
+        break;
+    }
+    ctx.restore();
+  }
+
+  /** Füllt eine schon gezeichnete Form (aktueller Pfad) von links nach rechts mit dem Ladestand. */
+  private fillCharge(charge: number, ready: boolean, x: number, y: number, width: number, height: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = ready ? '#ffd43b' : '#74c0fc';
+    ctx.fillRect(x, y, width * charge, height);
+    ctx.restore();
+  }
+
+  private drawHydrant(charge: number, ready: boolean): void {
+    const ctx = this.ctx;
+    // Roter Hydrantenkörper mit Kappe
+    ctx.beginPath();
+    ctx.roundRect(-10, -12, 16, 22, 4);
+    ctx.fillStyle = '#e03131';
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-2, -12, 8, Math.PI, 0);
+    ctx.fillStyle = '#c92a2a';
+    ctx.fill();
+    ctx.stroke();
+    // Schlauchdüse nach vorn, füllt sich mit Wasser
+    ctx.beginPath();
+    ctx.moveTo(6, -4);
+    ctx.lineTo(32, -8);
+    ctx.lineTo(32, 6);
+    ctx.lineTo(6, 4);
+    ctx.closePath();
+    ctx.fillStyle = '#dee2e6';
+    ctx.fill();
+    this.fillCharge(charge, ready, 6, -8, 26, 14);
+    ctx.stroke();
+    if (ready) {
+      ctx.fillStyle = '#a5d8ff';
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.arc(36 + i * 5, -1 + Math.sin(this.time * 10 + i) * 3, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  private drawCatapult(charge: number, ready: boolean): void {
+    const ctx = this.ctx;
+    // Holzgestell
+    ctx.fillStyle = '#a0612b';
+    ctx.beginPath();
+    ctx.rect(-12, 2, 30, 7);
+    ctx.fill();
+    ctx.stroke();
+    // Wurfarm: spannt sich mit dem Ladestand nach hinten
+    const angle = -0.4 - charge * 0.9;
+    ctx.save();
+    ctx.translate(2, 2);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.rect(0, -3, 30, 6);
+    ctx.fillStyle = '#c98538';
+    ctx.fill();
+    ctx.stroke();
+    // Löffel mit Katzenminze-Säckchen
+    ctx.beginPath();
+    ctx.arc(32, -4, 7, 0, Math.PI);
+    ctx.fillStyle = '#8c5a2b';
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(32, -7, 6, 5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = ready ? '#a9e34b' : '#69db7c';
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawMortarTube(charge: number, ready: boolean): void {
+    const ctx = this.ctx;
+    // Kurzes, steiles Rohr auf einem Sockel
+    ctx.fillStyle = '#495057';
+    ctx.beginPath();
+    ctx.rect(-10, 2, 22, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.save();
+    ctx.rotate(-0.8);
+    ctx.beginPath();
+    ctx.rect(-6, -8, 30, 16);
+    ctx.fillStyle = '#868e96';
+    ctx.fill();
+    this.fillCharge(charge, ready, -6, -8, 30, 16);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.rect(22, -10, 6, 20);
+    ctx.fillStyle = '#343a40';
+    ctx.fill();
+    ctx.stroke();
+    if (ready) {
+      ctx.translate(30, 0);
+      ctx.rotate(Math.PI / 2);
+      this.drawBoneShape(12, '#fff9db');
+    }
+    ctx.restore();
+  }
+
+  /** Bell-Kanone: Sockel und Trichter, der sich mit dem Ladestand füllt. */
+  private drawBellHorn(charge: number, ready: boolean): void {
+    const ctx = this.ctx;
     // Sockel
     ctx.fillStyle = '#495057';
     ctx.strokeStyle = OUTLINE;
@@ -559,28 +794,24 @@ export class Renderer {
     ctx.closePath();
     ctx.fillStyle = '#dee2e6';
     ctx.fill();
-    ctx.save();
-    ctx.clip();
-    ctx.fillStyle = ready ? '#ffd43b' : '#74c0fc';
-    ctx.fillRect(4, -18, 30 * charge, 36);
-    ctx.restore();
+    this.fillCharge(charge, ready, 4, -18, 30, 36);
     ctx.stroke();
-    ctx.restore();
   }
 
-  private drawDogHouse(base: Base, cannonCharge: number): void {
+  private drawDogHouse(base: Base, attachment: AttachmentId | null, towerCharge: number, colors: HouseColors = OWN_HOUSE): void {
     const ctx = this.ctx;
     ctx.save();
     ctx.translate(base.x + this.shakeOffset(base), WORLD.groundY + 6);
+    if (colors.mirrored) ctx.scale(-1, 1);
     ctx.lineJoin = 'round';
     ctx.lineWidth = 3;
     ctx.strokeStyle = OUTLINE;
 
     // Wände
-    ctx.fillStyle = '#e8a55a';
+    ctx.fillStyle = colors.walls;
     ctx.fillRect(-46, -84, 92, 84);
     ctx.strokeRect(-46, -84, 92, 84);
-    ctx.strokeStyle = '#c98538';
+    ctx.strokeStyle = colors.planks;
     ctx.lineWidth = 1.5;
     for (let y = -64; y < 0; y += 20) {
       ctx.beginPath();
@@ -596,7 +827,7 @@ export class Renderer {
     ctx.lineTo(0, -134);
     ctx.lineTo(58, -80);
     ctx.closePath();
-    ctx.fillStyle = '#e03131';
+    ctx.fillStyle = colors.roof;
     ctx.fill();
     ctx.stroke();
     // Eingang
@@ -640,11 +871,11 @@ export class Renderer {
     ctx.quadraticCurveTo(14, -172 + wave, 28, -160);
     ctx.quadraticCurveTo(14, -154 - wave, 0, -152);
     ctx.closePath();
-    ctx.fillStyle = '#339af0';
+    ctx.fillStyle = colors.flag;
     ctx.fill();
     ctx.stroke();
 
-    this.drawCannon(cannonCharge);
+    if (attachment) this.drawAttachment(attachment, towerCharge);
     this.drawBaseDamage(base, -120, 1);
     ctx.restore();
   }
@@ -1019,7 +1250,9 @@ export class Renderer {
       time: unit.animTime,
       moving: unit.state === 'walk' && !frozen,
       evolved: unit.def.evolved === true,
+      trueForm: unit.def.trueForm === true,
     });
+    if (unit.hp > 0 && unit.weakenTimer > 0) this.drawCatnipDaze(unit, groundY - liftY - height);
     ctx.restore();
 
     // Panzerung: metallischer Glanzstreifen, solange der Treffer-Blitz anhält
@@ -1058,6 +1291,23 @@ export class Renderer {
       ctx.fillStyle = unit.side === 'dog' ? '#51cf66' : '#ff6b6b';
       ctx.fillRect(unit.x - barWidth / 2, barY, barWidth * (unit.hp / unit.maxHp), 4);
     }
+  }
+
+  /** Katzenminze-Rausch: grüne Blättchen kreisen über dem Kopf eines geschwächten Gegners. */
+  private drawCatnipDaze(unit: Unit, headY: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    for (let i = 0; i < 3; i++) {
+      const angle = this.time * 4 + (i / 3) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.ellipse(unit.x + Math.cos(angle) * 14, headY - 4 + Math.sin(angle) * 4, 5, 2.6, angle, 0, Math.PI * 2);
+      ctx.fillStyle = '#69db7c';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = '#2b8a3e';
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   /**
@@ -1316,7 +1566,87 @@ export class Renderer {
       case 'dust':
         this.drawDust(effect, t, x, y);
         break;
+      case 'catnipShot':
+        this.drawCatnipShot(effect, t);
+        break;
+      case 'catnip':
+        this.drawCatnipCloud(t, x, y);
+        break;
+      case 'steam':
+        this.drawSteam(t, x, y);
+        break;
     }
+  }
+
+  /** Katzenminze-Säckchen fliegt in hohem Bogen vom Katapult zum Gegner. */
+  private drawCatnipShot(effect: Effect, t: number): void {
+    const ctx = this.ctx;
+    const px = effect.x + (effect.toX - effect.x) * t;
+    const py = WORLD.groundY + 8 + effect.y + (effect.toY - effect.y) * t - Math.sin(t * Math.PI) * 90;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(t * 8);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = OUTLINE;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 8, 6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#c0eb75';
+    ctx.fill();
+    ctx.stroke();
+    // Zipfel und Schnur des Säckchens
+    ctx.beginPath();
+    ctx.moveTo(-3, -5);
+    ctx.lineTo(0, -10);
+    ctx.lineTo(3, -5);
+    ctx.fillStyle = '#94d82d';
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Grüne Blätterwolke, die sich über dem Gegner ausbreitet und verweht. */
+  private drawCatnipCloud(t: number, x: number, y: number): void {
+    const ctx = this.ctx;
+    // Die Wolke erscheint erst, wenn das Säckchen ankommt.
+    const local = Math.max(0, (t - 0.45) / 0.55);
+    if (local <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = 1 - local;
+    for (let i = 0; i < 6; i++) {
+      const angle = (i / 6) * Math.PI * 2;
+      const distance = 6 + local * 26;
+      ctx.beginPath();
+      ctx.ellipse(
+        x + Math.cos(angle) * distance,
+        y + Math.sin(angle) * distance * 0.6,
+        7,
+        4,
+        angle + local * 3,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fillStyle = i % 2 === 0 ? '#69db7c' : '#a9e34b';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = '#2b8a3e';
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** Aufsteigender Dampf, wo Wasser auf eine Druckwelle trifft. */
+  private drawSteam(t: number, x: number, y: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    for (let i = 0; i < 5; i++) {
+      const rise = t * 60 + i * 9;
+      ctx.globalAlpha = (1 - t) * 0.8;
+      ctx.beginPath();
+      ctx.arc(x + Math.sin(i * 1.7 + t * 4) * 16, y - rise, 12 + t * 14 - i, 0, Math.PI * 2);
+      ctx.fillStyle = '#f1f3f5';
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   private drawProjectile(effect: Effect, t: number): void {

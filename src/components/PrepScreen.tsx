@@ -1,9 +1,10 @@
+import type { ReactNode } from 'react';
 import { TRAIT_INFO } from '../game/combat';
-import { DECK_SIZE, ENEMIES, getDogDef } from '../game/config';
+import { ATTACHMENTS, ATTACHMENT_ORDER, DECK_SIZE, ENEMIES, describeAttachment, getDogDef } from '../game/config';
 import { bestCounterWeight, counterHints, deckCoverage, suggestDeck, uncoveredTraits } from '../game/deck';
 import { activeForm, activeForms, totalDogLevel, type Progress } from '../game/progress';
 import type { StageTheme } from '../data/stages';
-import type { DogId, EnemyId, Trait } from '../game/types';
+import type { AttachmentId, DogId, EnemyId, Trait } from '../game/types';
 import { BigButton } from './GameScreen';
 import { UnitIcon } from './UnitIcon';
 
@@ -21,9 +22,17 @@ interface PrepScreenProps {
   /** Belohnungs- oder Rekordzeile unter dem Titel. */
   info: string;
   startLabel: string;
+  /** Ersetzt das Gegner-Radar, z. B. durch das Verteidigungs-Team in der Arena. */
+  radar?: ReactNode;
+  /** Grund, warum der Kampf nicht starten darf (z. B. Saison-Regel); null = startklar. */
+  blockedReason?: string | null;
+  /** Hunde, die für diesen Kampf zugelassen sind; fehlt = alle. */
+  eligible?: (id: DogId) => boolean;
+  backLabel?: string;
   onToggle: (id: DogId) => void;
   onMove: (id: DogId, direction: -1 | 1) => void;
   onSetDeck: (deck: DogId[]) => void;
+  onSelectAttachment: (id: AttachmentId) => void;
   onStart: () => void;
   onBack: () => void;
 }
@@ -58,16 +67,21 @@ export function PrepScreen({
   enemies,
   info,
   startLabel,
+  radar,
+  blockedReason = null,
+  eligible = () => true,
+  backLabel = 'Zur Karte',
   onToggle,
   onMove,
   onSetDeck,
+  onSelectAttachment,
   onStart,
   onBack,
 }: PrepScreenProps) {
   const forms = activeForms(progress);
   const coverage = deckCoverage(progress.deck, forms, traits);
   const missing = uncoveredTraits(progress.deck, forms, traits);
-  const suggestion = suggestDeck(progress.owned, forms, traits, importance);
+  const suggestion = suggestDeck(progress.owned.filter(eligible), forms, traits, importance);
   const suggestionDiffers = suggestion.join() !== progress.deck.join();
   const suggestionMissing = uncoveredTraits(suggestion, forms, traits);
   const deckCost = progress.deck.reduce((sum, id) => sum + getDogDef(id, forms[id]).cost, 0);
@@ -87,7 +101,7 @@ export function PrepScreen({
       </header>
 
       {/* Gegner-Radar mit Konter-Abdeckung */}
-      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+      {radar ?? (<section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
         <h2 className="text-lg font-black">Gegner-Radar</h2>
         <div className="mt-1 flex flex-wrap items-end gap-x-3 gap-y-1">
           {enemies.map((kind) => (
@@ -125,7 +139,7 @@ export function PrepScreen({
             );
           })}
         </ul>
-      </section>
+      </section>)}
 
       {/* Deck */}
       <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
@@ -136,7 +150,7 @@ export function PrepScreen({
               · {progress.deck.length} / {DECK_SIZE} · zusammen 🦴 {deckCost}
             </span>
           </h2>
-          {suggestionDiffers && (
+          {suggestionDiffers && suggestion.length > 0 && (
             <button
               type="button"
               onClick={() => onSetDeck(suggestion)}
@@ -173,12 +187,14 @@ export function PrepScreen({
             return (
               <li
                 key={id}
-                className="relative flex flex-col items-center rounded-xl border-2 border-stone-900 bg-lime-100 px-1 pb-1.5 pt-1"
+                className={`relative flex flex-col items-center rounded-xl border-2 px-1 pb-1.5 pt-1 ${
+                  eligible(id) ? 'border-stone-900 bg-lime-100' : 'border-red-500 bg-red-100'
+                }`}
               >
                 <span className="absolute left-1 top-1 rounded bg-stone-900 px-1.5 text-[10px] font-black text-white">
                   {index + 1}
                 </span>
-                <UnitIcon kind={id} evolved={form === 'evolved'} className="h-12 w-auto" />
+                <UnitIcon kind={id} form={form} className="h-12 w-auto" />
                 <span className="text-center text-xs font-black leading-tight">{def.name}</span>
                 <span className="text-[10px] font-bold text-stone-600">
                   Lv {totalDogLevel(progress, id)} · 🦴 {def.cost}
@@ -208,6 +224,44 @@ export function PrepScreen({
         </ol>
       </section>
 
+      {/* Hütten-Aufsatz */}
+      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+        <h2 className="text-lg font-black">
+          Hütten-Aufsatz <span className="text-sm font-bold text-stone-600">· Taste W im Kampf</span>
+        </h2>
+        <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {ATTACHMENT_ORDER.map((id) => {
+            const attachment = ATTACHMENTS[id];
+            const level = progress.attachmentLevels[id];
+            const selected = progress.selectedAttachment === id;
+            return (
+              <li key={id}>
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onSelectAttachment(id)}
+                  className={`flex h-full w-full flex-col gap-0.5 rounded-xl border-2 p-2 text-left transition ${
+                    selected
+                      ? 'border-stone-900 bg-yellow-200 shadow-[0_3px_0_0_#1c1917]'
+                      : 'border-stone-400 bg-stone-50 hover:bg-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-sm font-black leading-tight">
+                    <span className="text-xl">{attachment.icon}</span>
+                    {attachment.name}
+                  </span>
+                  <span className="text-[11px] font-bold text-stone-600">
+                    Level {level} · lädt {attachment.chargeSeconds} s
+                  </span>
+                  <span className="text-[11px] font-semibold text-stone-700">{describeAttachment(id, level)}</span>
+                  {selected && <span className="text-[11px] font-black text-amber-700">✓ ausgerüstet</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
       {/* Alle eigenen Hunde */}
       <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
         <h2 className="text-lg font-black">Zwinger</h2>
@@ -224,6 +278,7 @@ export function PrepScreen({
             const disabled = inDeck ? progress.deck.length <= 1 : deckFull;
             const hints = counterHints(def);
             const useful = hints.some((hint) => traits.includes(hint.trait));
+            const allowed = eligible(id);
             return (
               <li key={id}>
                 <button
@@ -236,9 +291,9 @@ export function PrepScreen({
                       : 'border-stone-400 bg-stone-50 hover:bg-white'
                   } ${disabled && !inDeck ? 'cursor-not-allowed opacity-60' : ''} ${
                     useful && !inDeck ? 'ring-2 ring-sky-400' : ''
-                  }`}
+                  } ${allowed ? '' : 'grayscale'}`}
                 >
-                  <UnitIcon kind={id} evolved={form === 'evolved'} className="h-12 w-auto shrink-0" />
+                  <UnitIcon kind={id} form={form} className="h-12 w-auto shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-black leading-tight">
                       {def.name} <span className="font-bold text-stone-500">🦴 {def.cost}</span>
@@ -257,6 +312,7 @@ export function PrepScreen({
                     </span>
                   </span>
                   <span className="shrink-0 text-xs font-black">
+                    {!allowed && <span className="block text-red-700">gesperrt</span>}
                     {inDeck ? `Slot ${progress.deck.indexOf(id) + 1}` : deckFull ? 'Deck voll' : '+ Deck'}
                   </span>
                 </button>
@@ -268,9 +324,18 @@ export function PrepScreen({
 
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
         <BigButton variant="secondary" onClick={onBack}>
-          Zur Karte
+          {backLabel}
         </BigButton>
-        <BigButton onClick={onStart}>{startLabel}</BigButton>
+        <div className="flex flex-col items-end gap-1">
+          {blockedReason && (
+            <p className="max-w-md rounded-lg border-2 border-red-500 bg-red-50 px-2 py-1 text-right text-xs font-black text-red-700">
+              {blockedReason}
+            </p>
+          )}
+          <BigButton onClick={onStart} disabled={blockedReason !== null}>
+            {startLabel}
+          </BigButton>
+        </div>
       </div>
     </main>
   );

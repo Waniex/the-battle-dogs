@@ -1,4 +1,5 @@
-import type { UnitKind } from './types';
+import { CRAZED_BASE, TRUE_FORMS } from './config';
+import type { CrazedDogId, DogId, UnitKind } from './types';
 
 /**
  * Prozedurale Sprites. Jede Figur wird mit Blick nach rechts gezeichnet,
@@ -14,6 +15,8 @@ export interface SpritePose {
   moving: boolean;
   /** Evolutionsform eines Hundes: zusätzliche Requisiten und Aura. */
   evolved?: boolean;
+  /** True Form eines Hundes (baut auf der Evolution auf): kosmische Aura, Flügel, Heiligenschein. */
+  trueForm?: boolean;
 }
 
 type Ctx = CanvasRenderingContext2D;
@@ -1969,6 +1972,15 @@ function drawGoldWachhund(ctx: Ctx, pose: SpritePose): void {
 
 export function drawSprite(ctx: Ctx, kind: UnitKind, pose: SpritePose): void {
   ctx.lineJoin = 'round';
+  const trueColor = pose.trueForm && kind in TRUE_FORMS ? TRUE_FORMS[kind as DogId].color : null;
+  if (trueColor) {
+    drawCosmicAura(ctx, SPRITE_HEIGHT[kind], pose.time, trueColor);
+    drawWings(ctx, SPRITE_HEIGHT[kind], pose, trueColor);
+    drawBody(ctx, kind, { ...pose, evolved: true });
+    drawHalo(ctx, SPRITE_HEIGHT[kind], pose.time);
+    drawOrbitStars(ctx, SPRITE_HEIGHT[kind], pose.time, trueColor);
+    return;
+  }
   if (pose.evolved) {
     // Leuchtende, pulsierende Aura hinter der Evolutionsform
     const height = SPRITE_HEIGHT[kind];
@@ -1983,6 +1995,138 @@ export function drawSprite(ctx: Ctx, kind: UnitKind, pose: SpritePose): void {
   }
   drawBody(ctx, kind, pose);
   if (pose.evolved) drawGoldParticles(ctx, SPRITE_HEIGHT[kind], pose.time);
+}
+
+/** Mindestgröße für Aura und Flügel der True Form, damit sie auch bei flachen Hunden wirken. */
+const TRUE_FORM_MIN_SIZE = 60;
+
+/** '#rrggbb' als rgba()-Text mit Deckkraft. */
+function rgba(hex: string, alpha: number): string {
+  const value = parseInt(hex.slice(1), 16);
+  return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+}
+
+/** Fünfzackiger Stern um (x, y). */
+function star(ctx: Ctx, x: number, y: number, outer: number, rotation: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outer : outer * 0.45;
+    const angle = (i / 10) * Math.PI * 2 + rotation - Math.PI / 2;
+    ctx.lineTo(x + Math.cos(angle) * r, y + Math.sin(angle) * r);
+  }
+  ctx.closePath();
+}
+
+/** True Form: tiefviolette Galaxie-Aura mit Leuchtrand in der Farbe des Hundes und funkelnden Sternen. */
+function drawCosmicAura(ctx: Ctx, height: number, time: number, color: string): void {
+  const cy = -height * 0.5;
+  const radius = Math.max(height, TRUE_FORM_MIN_SIZE) * 0.95;
+  const pulse = 0.5 + Math.sin(time * 4) * 0.5;
+  ctx.save();
+  const glow = ctx.createRadialGradient(0, cy, 2, 0, cy, radius);
+  glow.addColorStop(0, `rgba(255, 255, 255, ${0.55 + pulse * 0.2})`);
+  glow.addColorStop(0.35, rgba(color, 0.5 + pulse * 0.15));
+  glow.addColorStop(0.7, 'rgba(95, 61, 196, 0.35)');
+  glow.addColorStop(1, 'rgba(59, 29, 110, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+  // Funkelnde Sterne in der Aura
+  for (let i = 0; i < 7; i++) {
+    const angle = i * 2.39 + time * 0.3;
+    const distance = radius * (0.45 + ((i * 37) % 40) / 100);
+    const twinkle = 0.5 + Math.sin(time * 6 + i * 1.7) * 0.5;
+    ctx.globalAlpha = 0.4 + twinkle * 0.6;
+    ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#fff3bf';
+    star(ctx, Math.cos(angle) * distance, cy + Math.sin(angle) * distance * 0.8, 1.6 + twinkle * 1.6, time);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** True Form: zwei leuchtende Federflügel am Rücken, die im Takt schlagen (beim Laufen schneller). */
+function drawWings(ctx: Ctx, height: number, pose: SpritePose, color: string): void {
+  const flap = Math.sin(pose.time * (pose.moving ? 9 : 3.5)) * 0.18;
+  const rootX = -height * 0.12;
+  const rootY = -height * 0.62;
+  // Flache Hunde (Dackel) bekommen trotzdem gut sichtbare Flügel.
+  const span = Math.max(height, TRUE_FORM_MIN_SIZE) * 0.62;
+  // Hinterer Flügel blasser, vorderer kräftig
+  for (const [offset, alpha] of [
+    [-0.35, 0.55],
+    [0, 1],
+  ] as const) {
+    ctx.save();
+    ctx.translate(rootX, rootY);
+    ctx.rotate(-0.55 + offset * 0.4 + flap);
+    ctx.globalAlpha *= alpha;
+    const gradient = ctx.createLinearGradient(0, 0, -span, -span * 0.4);
+    gradient.addColorStop(0, '#ffffff');
+    gradient.addColorStop(0.5, rgba(color, 0.95));
+    gradient.addColorStop(1, rgba(color, 0.55));
+    ctx.fillStyle = gradient;
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2;
+    // Drei gestaffelte Federreihen
+    for (let row = 0; row < 3; row++) {
+      const length = span * (1 - row * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(-length * 0.5, -length * 0.55 + row * 6, -length, -length * 0.25 + row * 8);
+      for (let feather = 0; feather < 4; feather++) {
+        const t = 1 - (feather + 1) / 4;
+        ctx.quadraticCurveTo(
+          -length * (t + 0.12),
+          -length * 0.05 + row * 8 + 10,
+          -length * t,
+          -length * 0.02 + row * 8 * t,
+        );
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+/** True Form: schwebender, leuchtender Heiligenschein über dem Kopf. */
+function drawHalo(ctx: Ctx, height: number, time: number): void {
+  const y = -height * 1.04 + Math.sin(time * 3) * 2;
+  ctx.save();
+  ctx.shadowColor = '#ffe066';
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.ellipse(height * 0.12, y, height * 0.2, height * 0.06, -0.1, 0, Math.PI * 2);
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = OUTLINE;
+  ctx.stroke();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#ffd43b';
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** True Form: kleine Sterne kreisen auf einer Ellipse um den Körper. */
+function drawOrbitStars(ctx: Ctx, height: number, time: number, color: string): void {
+  const count = 5;
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const angle = time * 1.8 + (i / count) * Math.PI * 2;
+    const x = Math.cos(angle) * height * 0.62;
+    const y = -height * 0.45 + Math.sin(angle) * height * 0.16;
+    // Sterne „hinter" dem Körper werden kleiner und blasser
+    const depth = 0.55 + (Math.sin(angle) + 1) * 0.225;
+    ctx.globalAlpha = depth;
+    ctx.fillStyle = i % 2 === 0 ? color : '#ffffff';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.2;
+    star(ctx, x, y, 3.5 * depth + 1.5, time * 3 + i);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /** Goldene Funken, die um die Evolutionsform aufsteigen und dabei verglühen. */
@@ -2077,7 +2221,88 @@ function drawBody(ctx: Ctx, kind: UnitKind, pose: SpritePose): void {
     case 'imperator':
       drawImperator(ctx, pose);
       break;
+    case 'crazed_dackel':
+    case 'crazed_mops':
+    case 'crazed_windhund':
+      drawCrazed(ctx, kind, pose, 1);
+      break;
+    case 'crazed_dackel_boss':
+      drawCrazed(ctx, 'crazed_dackel', pose, CRAZED_BOSS_SCALE);
+      break;
+    case 'crazed_mops_boss':
+      drawCrazed(ctx, 'crazed_mops', pose, CRAZED_BOSS_SCALE);
+      break;
+    case 'crazed_windhund_boss':
+      drawCrazed(ctx, 'crazed_windhund', pose, CRAZED_BOSS_SCALE);
+      break;
   }
+}
+
+/** Rudel-Bosse sind größer gezeichnet als die spielbaren Verrückten Hunde. */
+const CRAZED_BOSS_SCALE = 1.4;
+
+/** Augenposition des normalen Hundes, über die die leuchtenden Schatten-Augen gelegt werden. */
+const CRAZED_EYES: Record<CrazedDogId, { x: number; y: number; r: number }> = {
+  crazed_dackel: { x: 28, y: -28, r: 2.8 },
+  crazed_mops: { x: 16, y: -40, r: 4 },
+  crazed_windhund: { x: 26, y: -56, r: 2.4 },
+};
+
+/**
+ * Verrückter Hund: der normale Hund als schwarze Schatten-Silhouette mit violetten Rauchschwaden,
+ * leuchtend violetten Augen und Tempo-Streifen hinter dem Körper.
+ */
+function drawCrazed(ctx: Ctx, kind: CrazedDogId, pose: SpritePose, scale: number): void {
+  const base = CRAZED_BASE[kind];
+  const height = SPRITE_HEIGHT[base];
+  ctx.save();
+  ctx.scale(scale, scale);
+  // Violette Rauchschwaden hinter dem Körper
+  for (let i = 0; i < 5; i++) {
+    const phase = (pose.time * 0.9 + i / 5) % 1;
+    ctx.globalAlpha = 0.45 * (1 - phase);
+    ctx.beginPath();
+    ctx.arc(-height * 0.3 - phase * 26, -height * (0.25 + (i % 3) * 0.18) - phase * 10, 7 + phase * 10, 0, Math.PI * 2);
+    ctx.fillStyle = i % 2 === 0 ? '#5f3dc4' : '#9775fa';
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // Tempo-Streifen, solange er rennt
+  if (pose.moving) {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(151, 117, 250, 0.7)';
+    ctx.lineWidth = 2.5;
+    for (let i = 0; i < 3; i++) {
+      const y = -height * (0.3 + i * 0.2);
+      const offset = (pose.time * 260 + i * 17) % 22;
+      ctx.beginPath();
+      ctx.moveTo(-height * 0.55 - offset, y);
+      ctx.lineTo(-height * 0.95 - offset, y);
+      ctx.stroke();
+    }
+  }
+  // Körper des normalen Hundes, schwarz eingefärbt; ein bereits gesetzter Filter (Treffer-Blitz) bleibt erhalten.
+  ctx.save();
+  const previous = ctx.filter;
+  ctx.filter = `${previous === 'none' ? '' : `${previous} `}brightness(0.16) saturate(0) contrast(1.4)`;
+  drawBody(ctx, base, pose);
+  ctx.restore();
+  // Leuchtende violette Augen mit Schweif
+  const eyePos = CRAZED_EYES[kind];
+  glowing(ctx, '#be4bdb', 14, () => {
+    ctx.beginPath();
+    ctx.ellipse(eyePos.x + 1, eyePos.y, eyePos.r * 1.6, eyePos.r * 1.1, -0.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#e599f7';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(eyePos.x - eyePos.r, eyePos.y);
+    ctx.lineTo(eyePos.x - eyePos.r * 5, eyePos.y - eyePos.r * 0.8 + Math.sin(pose.time * 12) * 1.5);
+    ctx.lineWidth = eyePos.r * 0.9;
+    ctx.strokeStyle = 'rgba(204, 93, 232, 0.65)';
+    ctx.stroke();
+  });
+  dot(ctx, eyePos.x + 1.5, eyePos.y, eyePos.r * 0.5, '#ffffff');
+  ctx.restore();
 }
 
 /** Ungefähre Sprite-Höhe, z. B. für die Position von HP-Balken. */
@@ -2104,4 +2329,10 @@ export const SPRITE_HEIGHT: Record<UnitKind, number> = {
   ninjakater: 54,
   laserdrohne: 36,
   imperator: 132,
+  crazed_dackel: 38,
+  crazed_mops: 64,
+  crazed_windhund: 64,
+  crazed_dackel_boss: 53,
+  crazed_mops_boss: 90,
+  crazed_windhund_boss: 90,
 };
