@@ -5,6 +5,7 @@ import { GameEngine } from './GameEngine';
 import { drawSprite } from './sprites';
 import { STAGES, type StageTheme } from '../data/stages';
 import { SNIPER } from './boosters';
+import { showsDamageNumber, type DamageNumberMode } from './battleSettings';
 import { drawAlphaBackdrop, drawAlphaFloor, isAlphaSkyline } from './alphaBackdrops';
 import { DEFAULT_HOUSE_SKIN, type HouseSkinId } from './houseSkins';
 import type { AttachmentId, Base, DogId, Effect, GameEvent, MortarShell, Shockwave, Unit } from './types';
@@ -89,6 +90,8 @@ export class Renderer {
   private shakeStrength = 0;
   private shakeTime = 0;
   private shakeDuration = 1;
+  /** Schadenszahlen-Filter aus dem HUD: alle, nur kritische Treffer oder keine. */
+  damageNumbers: DamageNumberMode = 'all';
 
   constructor(ctx: CanvasRenderingContext2D, scale: number) {
     this.ctx = ctx;
@@ -2717,6 +2720,7 @@ export class Renderer {
   }
 
   private drawEffect(effect: Effect): void {
+    if (effect.damage && !showsDamageNumber(this.damageNumbers, effect.damage)) return;
     const t = effect.age / effect.life;
     const x = effect.x;
     const y = WORLD.groundY + 8 + effect.y;

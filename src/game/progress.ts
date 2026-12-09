@@ -57,6 +57,7 @@ import {
 } from './clan';
 import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, StageId, WorldNumber } from './types';
 import { boosterCost, isBoosterAvailable, type BoosterId } from './boosters';
+import { FEATURE_ORDER, earnedFeatures, isFeatureUnlocked, type FeatureId } from './features';
 import { DEFAULT_HOUSE_SKIN, HOUSE_SKINS, HOUSE_SKIN_ORDER, isHouseSkinId, type HouseSkinId } from './houseSkins';
 import {
   PRESTIGE,
@@ -137,8 +138,18 @@ export interface Progress {
   clearedStagesStar2: StageId[];
   /** Auf 3★ geschaffte Stages. */
   clearedStagesStar3: StageId[];
-  /** Ausgerüstete Hunde in Slot-Reihenfolge, 1 bis DECK_SIZE Stück. */
+  /**
+   * Ausgerüstete Hunde des aktiven Deck-Presets in Slot-Reihenfolge, 1 bis DECK_SIZE Stück. Bleibt als eigenes Feld
+   * erhalten, damit ältere Spielversionen und alle Kampf-Modi das Deck unverändert lesen; jede Änderung schreibt
+   * gleichzeitig in deckPresets[activePresetIndex].
+   */
   deck: DogId[];
+  /** Ab v13: drei speicherbare Decks mit eigenen Namen. */
+  deckPresets: DeckPreset[];
+  /** Ab v13: Index des aktiven Deck-Presets (0 bis 2). */
+  activePresetIndex: number;
+  /** Ab v13: Bereiche, für die das Freischalt-Banner schon gezeigt wurde. */
+  featuresAnnounced: FeatureId[];
   /** Gewählte Form je Hund; 'evolved' wirkt erst ab EVOLUTION_LEVEL. */
   forms: Record<DogId, DogForm>;
   /** Bester Punktestand im Hundeschul-Dojo. */
@@ -200,6 +211,21 @@ export interface Progress {
    * zurück, sobald sie wieder das Gesamtlevel TRUE_FORM_LEVEL erreichen.
    */
   trueFormRights: DogId[];
+}
+
+/** Ein speicherbares Deck mit Namen. */
+export interface DeckPreset {
+  name: string;
+  dogs: DogId[];
+}
+
+export const DECK_PRESET_COUNT = 3;
+export const DECK_PRESET_NAME_MAX = 20;
+export const DEFAULT_PRESET_NAMES: ReadonlyArray<string> = ['Allrounder', 'Anti-Metall', 'Dojo / Boss'];
+
+/** Drei Presets, alle mit demselben Startdeck. */
+function presetsFromDeck(deck: ReadonlyArray<DogId>): DeckPreset[] {
+  return DEFAULT_PRESET_NAMES.map((name) => ({ name, dogs: [...deck] }));
 }
 
 /** Alle Verrückten Hunde, die es geben kann. */
@@ -268,6 +294,8 @@ export interface BattleSetup {
    * und Bossen der Stage +20 % HP und Angriff; fehlt oder 0 = keine Verstärkung.
    */
   newGamePlus?: number;
+  /** Ob die kostenlose Auto-Rudel-CPU in diesem Kampf eingeschaltet werden darf (ab Stage 1-3). */
+  autoPilotAvailable?: boolean;
 }
 
 /** Ein Schatz-Fund nach einem Sieg. */
@@ -357,6 +385,9 @@ export function createDefaultProgress(): Progress {
     clearedStagesStar2: [],
     clearedStagesStar3: [],
     deck: [...DEFAULT_DECK],
+    deckPresets: presetsFromDeck(DEFAULT_DECK),
+    activePresetIndex: 0,
+    featuresAnnounced: [],
     forms: createDefaultForms(),
     dojoHighscore: 0,
     dojoRanks: [],
@@ -438,6 +469,14 @@ export function selectHouseSkin(progress: Progress, id: HouseSkinId): Progress |
 /** Zwinger-Rang: Summe der Gesamtlevel aller eigenen Hunde. */
 export function kennelRank(progress: Progress): number {
   return progress.owned.reduce((sum, id) => sum + totalDogLevel(progress, id), 0);
+}
+
+/**
+ * Die kostenlose Auto-Rudel-CPU ist frei, sobald Stage 1-3 geschafft ist, oder im Test-Modus „Alle Menüs sofort
+ * entsperren“. Nach einer Wiedergeburt bleibt sie frei, obwohl die Kampagne von vorn beginnt.
+ */
+export function isAutoPilotUnlocked(progress: Progress, unlockAll = false): boolean {
+  return isFeatureUnlocked(progress, 'autoPilot', unlockAll);
 }
 
 /** Ergebnis der automatischen Meilenstein-Auszahlung. */
@@ -712,10 +751,46 @@ export function addDogTags(progress: Progress, gained: Partial<Record<DogTagKind
 export function toggleDeckDog(progress: Progress, id: DogId): Progress | null {
   if (progress.deck.includes(id)) {
     if (progress.deck.length <= 1) return null;
-    return { ...progress, deck: progress.deck.filter((dog) => dog !== id) };
+    return withActiveDeck(progress, progress.deck.filter((dog) => dog !== id));
   }
   if (!progress.owned.includes(id) || progress.deck.length >= DECK_SIZE) return null;
-  return { ...progress, deck: [...progress.deck, id] };
+  return withActiveDeck(progress, [...progress.deck, id]);
+}
+
+/** Setzt das Deck und speichert es zugleich im aktiven Preset. */
+function withActiveDeck(progress: Progress, deck: DogId[]): Progress {
+  const deckPresets = progress.deckPresets.map((preset, index) =>
+    index === progress.activePresetIndex ? { ...preset, dogs: [...deck] } : preset,
+  );
+  return { ...progress, deck, deckPresets };
+}
+
+/** Wechselt auf ein anderes Deck-Preset; das bisherige bleibt so gespeichert, wie es ist. */
+export function selectDeckPreset(progress: Progress, index: number): Progress | null {
+  const preset = progress.deckPresets[index];
+  if (!preset || preset.dogs.length === 0) return null;
+  if (index === progress.activePresetIndex) return progress;
+  return { ...progress, activePresetIndex: index, deck: [...preset.dogs] };
+}
+
+/** Name eines Presets: ohne Steuerzeichen, getrimmt, höchstens DECK_PRESET_NAME_MAX Zeichen; leer = Standardname. */
+export function sanitizePresetName(raw: unknown, index: number): string {
+  const fallback = DEFAULT_PRESET_NAMES[index] ?? `Deck ${index + 1}`;
+  if (typeof raw !== 'string') return fallback;
+  const name = Array.from(raw.replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '').trim())
+    .slice(0, DECK_PRESET_NAME_MAX)
+    .join('')
+    .trim();
+  return name || fallback;
+}
+
+/** Benennt ein Deck-Preset um. */
+export function renameDeckPreset(progress: Progress, index: number, name: string): Progress | null {
+  if (!progress.deckPresets[index]) return null;
+  const deckPresets = progress.deckPresets.map((preset, position) =>
+    position === index ? { ...preset, name: sanitizePresetName(name, index) } : preset,
+  );
+  return { ...progress, deckPresets };
 }
 
 /**
@@ -726,7 +801,7 @@ export function setDeck(progress: Progress, deck: ReadonlyArray<DogId>): Progres
   if (deck.length === 0 || deck.length > DECK_SIZE) return null;
   if (new Set(deck).size !== deck.length) return null;
   if (deck.some((id) => !progress.owned.includes(id))) return null;
-  return { ...progress, deck: [...deck] };
+  return withActiveDeck(progress, [...deck]);
 }
 
 /** Schiebt einen Hund im Deck um eine Position nach vorn oder hinten (bestimmt seine Taste 1 bis 5). */
@@ -736,7 +811,7 @@ export function moveDeckDog(progress: Progress, id: DogId, direction: -1 | 1): P
   if (index < 0 || target < 0 || target >= progress.deck.length) return null;
   const deck = [...progress.deck];
   [deck[index], deck[target]] = [deck[target], deck[index]];
-  return { ...progress, deck };
+  return withActiveDeck(progress, deck);
 }
 
 // ---------------------------------------------------------------- Duplikate
@@ -1356,6 +1431,17 @@ export function sanitizeProgress(raw: unknown): Progress {
 
   const clearedStages = sanitizeClearedStages(data.clearedStages);
 
+  // Ab v13: drei Deck-Presets. Ältere Stände bekommen ihr Deck in allen drei Presets; das gespeicherte Deck
+  // gilt immer als Inhalt des aktiven Presets, auch wenn eine ältere Spielversion es zwischendurch geändert hat.
+  const rawPresets = Array.isArray(data.deckPresets) ? (data.deckPresets as unknown[]) : [];
+  const activePresetIndex = clampInt(data.activePresetIndex, 0, DECK_PRESET_COUNT - 1, 0);
+  const deckPresets: DeckPreset[] = Array.from({ length: DECK_PRESET_COUNT }, (_, index) => {
+    if (index === activePresetIndex) return { name: sanitizePresetName(asRecord(rawPresets[index]).name, index), dogs: [...deck] };
+    const preset = asRecord(rawPresets[index]);
+    const dogs = sanitizeDogList(preset.dogs, owned);
+    return { name: sanitizePresetName(preset.name, index), dogs: dogs.length > 0 ? dogs : [...deck] };
+  });
+
   const dojoHighscore = clampInt(data.dojoHighscore, 0, Number.MAX_SAFE_INTEGER, 0);
   const plusLevels = dogRecord((id) => clampInt(rawPlus[id], 0, MAX_PLUS_LEVEL, 0));
   // Ab v10: Alpha-Prestige; ältere Stände starten auf Prestige 0 ohne Kristalle und Skillbaum-Stufen.
@@ -1384,6 +1470,12 @@ export function sanitizeProgress(raw: unknown): Progress {
     clearedStagesStar2: sanitizeClearedStages(data.clearedStagesStar2),
     clearedStagesStar3: sanitizeClearedStages(data.clearedStagesStar3),
     deck,
+    deckPresets,
+    activePresetIndex,
+    // Ältere Stände: Was schon frei ist, gilt als angekündigt, damit keine Banner-Flut kommt.
+    featuresAnnounced: Array.isArray(data.featuresAnnounced)
+      ? FEATURE_ORDER.filter((id) => (data.featuresAnnounced as unknown[]).includes(id))
+      : earnedFeatures({ clearedStages, prestigeLevel }),
     forms: dogRecord((id): DogForm => {
       const form = rawForms[id];
       return form === 'evolved' || form === 'true' ? form : 'normal';

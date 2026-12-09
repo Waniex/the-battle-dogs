@@ -7,6 +7,17 @@ import { WorldMap, currentStage, formatMultiplier, stageRewardText } from './com
 import { UnitIcon } from './components/UnitIcon';
 import { UpgradeScreen, type UpgradeTab } from './components/UpgradeScreen';
 import { BoosterPanel } from './components/BoosterPanel';
+import { SettingsModal } from './components/SettingsModal';
+import {
+  FEATURES,
+  isFeatureUnlocked,
+  loadUnlockAll,
+  markAnnounced,
+  pendingAnnouncements,
+  saveUnlockAll,
+  unlockHint,
+  type FeatureId,
+} from './game/features';
 import { boosterCost, type BoosterId } from './game/boosters';
 import type { HouseSkinId } from './game/houseSkins';
 import { describeRankMilestone, nextRankMilestone, rankMilestoneIcon } from './game/economy';
@@ -50,6 +61,7 @@ import {
   prestigeCrystalPreview,
   recommendedDeckLevel,
   donateToShrine,
+  isAutoPilotUnlocked,
   kennelRank,
   payRankRewards,
   computeDojoReport,
@@ -57,6 +69,8 @@ import {
   createDefaultProgress,
   dogStatMultiplier,
   moveDeckDog,
+  renameDeckPreset,
+  selectDeckPreset,
   purchaseAttachmentUpgrade,
   purchaseUpgrade,
   redeemSpare,
@@ -249,6 +263,63 @@ const NO_REWARD: BattleReward = {
 };
 
 /** Ton an/aus für die Menüs, oben rechts über jedem Bildschirm. */
+/** Grundform einer gesperrten Kachel: wie MENU_TILE, aber gestrichelt, grau und ohne Klick-Effekte. */
+const MENU_TILE_LOCKED =
+  'relative flex h-full w-full min-w-0 cursor-not-allowed items-center gap-2 rounded-xl border-4 border-dashed border-stone-400 bg-stone-200 px-2.5 py-2 text-left font-black text-stone-500 sm:px-3 short:py-1.5';
+
+/** Gesperrte Menü-Kachel: bleibt sichtbar, mit Schloss und Hinweis, wann sie frei wird. */
+function LockedTile({ feature, className = '' }: { feature: FeatureId; className?: string }) {
+  const info = FEATURES[feature];
+  return (
+    <div
+      aria-disabled="true"
+      title={`${info.name}: ${unlockHint(feature)}`}
+      className={`${MENU_TILE_LOCKED} ${className}`}
+    >
+      <span className={MENU_TILE_ICON} aria-hidden>
+        🔒
+      </span>
+      <span className="min-w-0 leading-tight">
+        <span className={MENU_TILE_TITLE}>{info.name}</span>
+        <span className={MENU_TILE_SUB}>{unlockHint(feature)}</span>
+      </span>
+    </div>
+  );
+}
+
+/** Jubel-Banner für frisch freigeschaltete Bereiche. */
+function UnlockBanner({ features, onDone }: { features: ReadonlyArray<FeatureId>; onDone: () => void }) {
+  return (
+    <div
+      role="status"
+      className="w-full max-w-6xl animate-[bounce_0.8s_ease-in-out_2] rounded-2xl border-4 border-stone-900 bg-gradient-to-r from-yellow-300 via-orange-300 to-pink-300 p-3 shadow-[0_5px_0_0_#1c1917]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-lg font-black sm:text-xl">🎉 Neu freigeschaltet!</div>
+          <ul className="mt-1 flex flex-col gap-0.5">
+            {features.map((feature) => (
+              <li key={feature} className="text-sm font-bold">
+                <span className="font-black">
+                  {FEATURES[feature].icon} {FEATURES[feature].name}
+                </span>{' '}
+                · {FEATURES[feature].description}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <button
+          type="button"
+          onClick={onDone}
+          className="shrink-0 rounded-xl border-4 border-stone-900 bg-white px-4 py-1.5 text-base font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
+        >
+          Wuff, super!
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function MuteButton({ muted, onToggle }: { muted: boolean; onToggle: () => void }) {
   return (
     <button
@@ -371,6 +442,9 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [prestigeOpen, setPrestigeOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Test-Modus „Alle Menüs sofort entsperren“ (Geräte-Einstellung). */
+  const [unlockAll, setUnlockAll] = useState(loadUnlockAll);
   const [mapWorld, setMapWorld] = useState<WorldNumber>(() => currentStage(progressRef.current).world);
   const [mapStar, setMapStar] = useState<StarLevel>(1);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>({
@@ -1069,6 +1143,33 @@ export default function App() {
     [commit],
   );
 
+  const handleSelectPreset = useCallback(
+    (index: number) => {
+      const next = selectDeckPreset(progressRef.current, index);
+      if (next && next !== progressRef.current) commit(next);
+    },
+    [commit],
+  );
+
+  const handleRenamePreset = useCallback(
+    (index: number, name: string) => {
+      const next = renameDeckPreset(progressRef.current, index, name);
+      if (next) commit(next);
+    },
+    [commit],
+  );
+
+  const handleUnlockAll = useCallback((on: boolean) => {
+    saveUnlockAll(on);
+    setUnlockAll(on);
+  }, []);
+
+  /** Ob ein Bereich frei ist: durch Fortschritt oder den Test-Modus. */
+  const unlocked = useCallback(
+    (feature: FeatureId) => isFeatureUnlocked(progress, feature, unlockAll),
+    [progress, unlockAll],
+  );
+
   const handleMoveDeck = useCallback(
     (id: DogId, direction: -1 | 1) => {
       const next = moveDeckDog(progressRef.current, id, direction);
@@ -1161,6 +1262,7 @@ export default function App() {
           boosters={screen.boosters}
           houseSkin={progress.houseSkin}
           newGamePlus={target.kind === 'stage' ? progress.prestigeLevel : undefined}
+          autoPilotAvailable={isAutoPilotUnlocked(progress, unlockAll)}
           onBattleEnd={(won, ratio, boosters) => {
             if (target.kind === 'stage') return handleBattleEnd(target.stage, target.star, won, ratio, boosters);
             if (target.kind === 'event') return handleEventEnd(target.event, won, ratio);
@@ -1303,6 +1405,8 @@ export default function App() {
           onToggle={handleToggleDeck}
           onMove={handleMoveDeck}
           onSetDeck={handleSetDeck}
+          onSelectPreset={handleSelectPreset}
+          attachmentsLocked={unlocked('attachments') ? null : unlockHint('attachments')}
           onSelectAttachment={handleSelectAttachment}
           onStart={() => handleStartBattle(target, chosenBoosters)}
           onBack={() => {
@@ -1412,6 +1516,11 @@ export default function App() {
           onUnlockTrueForm={handleUnlockTrueForm}
           onUpgradeAttachment={handleUpgradeAttachment}
           onSelectAttachment={handleSelectAttachment}
+          onSelectPreset={handleSelectPreset}
+          onRenamePreset={handleRenamePreset}
+          onToggleDeck={handleToggleDeck}
+          onMoveDeck={handleMoveDeck}
+          isUnlocked={unlocked}
           onReset={() => commit(createDefaultProgress())}
           onBack={backToMap}
         />
@@ -1440,7 +1549,8 @@ export default function App() {
   const missingDogs = DOG_ORDER.filter((id) => DOGS[id].rarity !== 'exclusive' && DOGS[id].rarity !== 'crazed' && !progress.owned.includes(id)).length;
   const dailyReady = canClaimDaily(progress, today);
   const seasonRewardReady = pendingSeasons(progress, new Date()).length > 0;
-  const prestigeReady = canPrestige(progress);
+  const prestigeReady = canPrestige(progress) && unlocked('prestige');
+  const announcements = pendingAnnouncements(progress);
   // Rudel-Knopf: online das Server-Rudel, sonst das lokale; Badge, wenn die Sonntags-Truhe bereitsteht.
   const localClanView = !cloudUser && progress.localClan
     ? localClanDetails(progress.localClan, progress.kennelName || 'Du', new Date(), simulateSunday, progress.prestigeLevel)
@@ -1503,9 +1613,24 @@ export default function App() {
             )}
           </button>
           <MuteButton muted={sound.muted} onToggle={toggleMute} />
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Einstellungen"
+            title="Einstellungen"
+            className="grid h-10 w-10 place-items-center rounded-xl border-4 border-stone-900 bg-white text-lg shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
+          >
+            ⚙️
+          </button>
         </div>
       </div>
       {conflictDialog}
+      {settingsOpen && (
+        <SettingsModal unlockAll={unlockAll} onUnlockAllChange={handleUnlockAll} onClose={() => setSettingsOpen(false)} />
+      )}
+      {announcements.length > 0 && !conflict && (
+        <UnlockBanner features={announcements} onDone={() => commit(markAnnounced(progressRef.current, announcements))} />
+      )}
       {dailyOpen && !conflict && (
         <DailyRewardModal
           progress={progress}
@@ -1626,6 +1751,7 @@ export default function App() {
               </span>
             </span>
           </button>
+          {unlocked('gacha') ? (
           <button
             type="button"
             onClick={() => setScreen({ name: 'gacha' })}
@@ -1644,6 +1770,10 @@ export default function App() {
             </span>
             {spareCount > 0 && <span className={MENU_TILE_ALERT}>!</span>}
           </button>
+          ) : (
+            <LockedTile feature="gacha" />
+          )}
+          {unlocked('events') ? (
           <button
             type="button"
             onClick={() => setScreen({ name: 'events' })}
@@ -1662,6 +1792,10 @@ export default function App() {
               </span>
             </span>
           </button>
+          ) : (
+            <LockedTile feature="events" />
+          )}
+          {unlocked('arena') ? (
           <button
             type="button"
             onClick={() => setScreen({ name: 'arena' })}
@@ -1679,6 +1813,10 @@ export default function App() {
             </span>
             {openRevenges > 0 && <span className={MENU_TILE_ALERT}>!</span>}
           </button>
+          ) : (
+            <LockedTile feature="arena" />
+          )}
+          {unlocked('clans') ? (
           <button
             type="button"
             onClick={() => setClanOpen(true)}
@@ -1701,6 +1839,10 @@ export default function App() {
             </span>
             {clanChestReady && <span className={MENU_TILE_ALERT}>!</span>}
           </button>
+          ) : (
+            <LockedTile feature="clans" />
+          )}
+          {unlocked('dojo') ? (
           <button
             type="button"
             onClick={() => setScreen({ name: 'season' })}
@@ -1717,6 +1859,10 @@ export default function App() {
             </span>
             {seasonRewardReady && <span className={MENU_TILE_ALERT}>!</span>}
           </button>
+          ) : (
+            <LockedTile feature="dojo" />
+          )}
+          {unlocked('leaderboard') ? (
           <button
             type="button"
             onClick={() => setLeaderboardOpen(true)}
@@ -1732,6 +1878,10 @@ export default function App() {
               </span>
             </span>
           </button>
+          ) : (
+            <LockedTile feature="leaderboard" />
+          )}
+          {unlocked('prestige') ? (
           <button
             type="button"
             onClick={() => setPrestigeOpen(true)}
@@ -1750,6 +1900,9 @@ export default function App() {
             </span>
             {prestigeReady && <span className={MENU_TILE_ALERT}>!</span>}
           </button>
+          ) : (
+            <LockedTile feature="prestige" className="col-span-2 justify-center md:col-span-4 short:col-span-4" />
+          )}
         </nav>
       </div>
       {/* Kartenansicht */}
@@ -1819,19 +1972,28 @@ export default function App() {
             Rekord: {progress.dojoHighscore.toLocaleString('de-DE')} Punkte
             <div className="text-xs font-bold text-stone-600">{dojoRank.name}</div>
           </div>
-          <BigButton onClick={() => setScreen({ name: 'prep', target: { kind: 'dojo' } })}>Dojo vorbereiten</BigButton>
+          {unlocked('dojo') ? (
+            <BigButton onClick={() => setScreen({ name: 'prep', target: { kind: 'dojo' } })}>Dojo vorbereiten</BigButton>
+          ) : (
+            <BigButton disabled onClick={() => undefined}>
+              🔒 Dojo
+            </BigButton>
+          )}
+          {!unlocked('dojo') && <span className="text-center text-xs font-black text-stone-600">{unlockHint('dojo')}</span>}
           {dojoBoneFactor(eventDay) > 1 && (
             <span className="animate-pulse rounded-lg border-2 border-stone-900 bg-pink-400 px-2 py-0.5 text-xs font-black text-white">
               🥋 Dojo-Boost: {dojoBoneFactor(eventDay)}× Knochen
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => setLeaderboardOpen(true)}
-            className="w-full rounded-xl border-4 border-stone-900 bg-yellow-300 px-3 py-1.5 text-sm font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
-          >
-            🏆 Globale Bestenliste
-          </button>
+          {unlocked('leaderboard') && (
+            <button
+              type="button"
+              onClick={() => setLeaderboardOpen(true)}
+              className="w-full rounded-xl border-4 border-stone-900 bg-yellow-300 px-3 py-1.5 text-sm font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
+            >
+              🏆 Globale Bestenliste
+            </button>
+          )}
         </div>
         {/* Eigene beste Durchgänge */}
         <div className="flex min-w-0 flex-col gap-1 border-t-4 border-stone-900 p-3 lg:w-80 lg:border-l-4 lg:border-t-0">

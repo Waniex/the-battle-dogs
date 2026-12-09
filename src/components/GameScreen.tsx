@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { describeAbility } from '../game/combat';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { TRAIT_INFO, describeAbility } from '../game/combat';
+import {
+  DAMAGE_NUMBER_LABEL,
+  loadBattleSettings,
+  nextBattleSpeed,
+  nextDamageNumberMode,
+  saveBattleSettings,
+  type BattleSettings,
+} from '../game/battleSettings';
 import { ATTACHMENTS, DOG_TAG_INFO, DOG_TAG_ORDER, WORLD, describeAttachment, getDogDef } from '../game/config';
 import { BOOSTERS, type BoosterId } from '../game/boosters';
 import { GameEngine } from '../game/GameEngine';
@@ -10,13 +18,22 @@ import { DOJO_THEME_LABEL, dojoRankForScore, dojoWaveTheme, nextDojoRank } from 
 import type { BattleReward, BattleSetup, DojoReport, TreasureFind, UpgradeLevels } from '../game/progress';
 import type { ArenaDefenseEntry, ArenaResult } from '../game/arena';
 import { TREASURE_QUALITIES, getStage, type ArenaDef, type WorldBonuses } from '../data/stages';
-import type { DogForm, DogId, GameMode, HudSnapshot, SlotSnapshot } from '../game/types';
+import type { BossHud, DogForm, DogId, GameMode, HudSnapshot, SlotSnapshot, Trait } from '../game/types';
 import { UnitIcon } from './UnitIcon';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
 /** Kurzes Einfrieren der Spiellogik bei kritischen Treffern (Hitstop). */
 const HITSTOP_SECONDS = 0.04;
+
+/** Symbol je Attribut für den Boss-Lebensbalken. */
+const TRAIT_ICON: Record<Trait, string> = {
+  NORMAL: '⚪',
+  FELINE: '🐱',
+  ARMORED: '🛡️',
+  AIRBORNE: '🪽',
+  BOSS: '👑',
+};
 
 /** Sekunden als mm:ss, z. B. 02:45. */
 function formatClock(totalSeconds: number): string {
@@ -48,6 +65,8 @@ interface GameScreenProps {
   houseSkin?: HouseSkinId;
   /** Kampagnen-Stage: Prestige-Stufe des Spielers für die New-Game+-Gegnerverstärkung. */
   newGamePlus?: number;
+  /** Ob die kostenlose Auto-Rudel-CPU freigeschaltet ist (ab Stage 1-3). */
+  autoPilotAvailable?: boolean;
   /**
    * Kampagne: wird genau einmal pro Kampf aufgerufen und liefert die gutgeschriebene Belohnung.
    * boosters sind die in diesem Durchgang aktiven Booster (z. B. für das Schatz-Radar).
@@ -78,6 +97,7 @@ export function GameScreen({
   boosters,
   houseSkin,
   newGamePlus,
+  autoPilotAvailable = false,
   onBattleEnd,
   onDojoEnd,
   onArenaEnd,
@@ -85,10 +105,32 @@ export function GameScreen({
   onExit,
 }: GameScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Tempo, Auto-Rudel-CPU und Schadenszahlen merkt sich das Gerät über alle Kämpfe hinweg.
+  const [settings, setSettings] = useState<BattleSettings>(loadBattleSettings);
   // Upgrades, Deck, Boni und Aufsatz gelten für den ganzen Kampf, deshalb wird die Engine nur einmal gebaut.
-  const [engine] = useState(
-    () => new GameEngine({ mode, stage, upgrades, deck, forms, bonuses, attachment, arenaDefense, boosters, houseSkin, newGamePlus }),
-  );
+  const [engine] = useState(() => {
+    const created = new GameEngine({
+      mode,
+      stage,
+      upgrades,
+      deck,
+      forms,
+      bonuses,
+      attachment,
+      arenaDefense,
+      boosters,
+      houseSkin,
+      newGamePlus,
+      autoPilotAvailable,
+    });
+    created.setSpeed(settings.speed);
+    created.setAutoPilot(settings.autoPilot);
+    return created;
+  });
+  const damageNumbersRef = useRef(settings.damageNumbers);
+  damageNumbersRef.current = settings.damageNumbers;
+  const waveBoxRef = useRef<HTMLDivElement>(null);
+  const bossTop = useFloatingBottom(waveBoxRef);
   const [hud, setHud] = useState<HudSnapshot>(() => engine.getHudSnapshot());
   const [muted, setMuted] = useState(sound.muted);
   const [reward, setReward] = useState<BattleReward | null>(null);
@@ -128,7 +170,8 @@ export function GameScreen({
         accumulator += delta;
         let steps = 0;
         while (accumulator >= STEP && steps < MAX_STEPS_PER_FRAME) {
-          engine.update(STEP);
+          // Bei 2x und 3x rechnet die Engine diesen Schritt als zwei bzw. drei Sub-Steps.
+          engine.advance(STEP);
           accumulator -= STEP;
           steps++;
         }
@@ -152,6 +195,7 @@ export function GameScreen({
           setReward(onBattleEndRef.current(engine.status === 'won', ratio, [...engine.boosters]));
         }
       }
+      renderer.damageNumbers = damageNumbersRef.current;
       renderer.render(engine, delta);
       setHud(engine.getHudSnapshot());
       frameId = requestAnimationFrame(frame);
@@ -191,7 +235,30 @@ export function GameScreen({
     setMuted(sound.muted);
   }, [sound]);
 
-  // Tastatur: 1-5 Hunde, Q Fressnapf, W Hütten-Aufsatz, P Pause.
+  const updateSettings = useCallback((patch: Partial<BattleSettings>) => {
+    setSettings((current) => ({ ...current, ...patch }));
+  }, []);
+
+  useEffect(() => saveBattleSettings(settings), [settings]);
+
+  const cycleSpeed = useCallback(() => {
+    const speed = nextBattleSpeed(engine.speed);
+    engine.setSpeed(speed);
+    updateSettings({ speed });
+  }, [engine, updateSettings]);
+
+  const toggleAutoPilot = useCallback(() => {
+    if (!engine.autoPilotAvailable) return;
+    sound.unlock();
+    engine.setAutoPilot(!engine.autoPilot);
+    updateSettings({ autoPilot: engine.autoPilot });
+  }, [engine, sound, updateSettings]);
+
+  const cycleDamageNumbers = useCallback(() => {
+    updateSettings({ damageNumbers: nextDamageNumberMode(settings.damageNumbers) });
+  }, [settings.damageNumbers, updateSettings]);
+
+  // Tastatur: 1-5 Hunde, Q Fressnapf, W Hütten-Aufsatz, P Pause, S Tempo, A Auto-Rudel-CPU.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
@@ -201,10 +268,12 @@ export function GameScreen({
       else if (key === 'q') upgradeBowl();
       else if (key === 'w') fireTower();
       else if (key === 'p') engine.togglePause();
+      else if (key === 's') cycleSpeed();
+      else if (key === 'a') toggleAutoPilot();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [deploy, upgradeBowl, fireTower, engine, deck]);
+  }, [deploy, upgradeBowl, fireTower, engine, deck, cycleSpeed, toggleAutoPilot]);
 
   const minutes = Math.floor(hud.elapsed / 60);
   const seconds = Math.floor(hud.elapsed % 60);
@@ -224,7 +293,7 @@ export function GameScreen({
           Obere HUD-Leiste: Auf großen Bildschirmen und im Handy-Querformat schweben die Kästen über dem
           Canvas (contents löst die Leiste auf), im Hochformat stehen sie als eigene Zeile darüber und verdecken nichts.
         */}
-        <div className="flex items-stretch justify-between gap-1.5 border-b-4 border-stone-900 bg-amber-50 p-1.5 sm:items-start sm:gap-2 sm:p-2 short:contents lg:contents">
+        <div className="flex flex-wrap items-stretch justify-between gap-1.5 border-b-4 border-stone-900 bg-amber-50 p-1.5 sm:items-start sm:gap-2 sm:p-2 short:contents lg:contents">
         {/* Leckerli-Zähler */}
         <div className="rounded-xl border-2 border-stone-900 bg-amber-100/95 px-3 py-1 shrink-0 text-stone-900 shadow-[0_3px_0_0_#1c1917] max-sm:rounded-lg max-sm:px-2 max-sm:py-0.5 short:absolute short:left-1.5 short:top-1.5 short:z-10 short:rounded-lg short:px-2 short:py-0.5 lg:absolute lg:left-3 lg:top-3">
           <div className="text-xs font-bold uppercase tracking-wide text-amber-800 max-sm:hidden short:hidden">Leckerlis</div>
@@ -246,7 +315,7 @@ export function GameScreen({
         </div>
 
         {/* Wellen-Anzeige (im Endbildschirm ausgeblendet, damit sie die Überschrift nicht stört) */}
-        <div className={`min-w-0 flex-1 rounded-xl max-sm:rounded-lg max-sm:px-1.5 max-sm:py-0.5 sm:flex-none short:absolute short:left-1/2 short:top-1.5 short:z-10 short:w-auto short:-translate-x-1/2 short:rounded-lg short:px-2 short:py-0 lg:absolute lg:left-1/2 lg:top-3 lg:-translate-x-1/2 ${hud.status === 'playing' ? '' : 'short:hidden lg:hidden'} border-2 border-stone-900 bg-white/90 px-3 py-1 text-center text-stone-900 shadow-[0_3px_0_0_#1c1917]`}>
+        <div ref={waveBoxRef} className={`min-w-0 flex-1 rounded-xl max-sm:rounded-lg max-sm:px-1.5 max-sm:py-0.5 sm:flex-none short:absolute short:left-1/2 short:top-1.5 short:z-10 short:w-auto short:-translate-x-1/2 short:rounded-lg short:px-2 short:py-0 lg:absolute lg:left-1/2 lg:top-3 lg:-translate-x-1/2 ${hud.status === 'playing' ? '' : 'short:hidden lg:hidden'} border-2 border-stone-900 bg-white/90 px-3 py-1 text-center text-stone-900 shadow-[0_3px_0_0_#1c1917]`}>
           {isDojo ? (
             <>
               <div
@@ -297,7 +366,20 @@ export function GameScreen({
           )}
         </div>
 
-        <div className="flex shrink-0 gap-1 sm:gap-2 short:absolute short:right-1.5 short:top-1.5 short:z-10 short:gap-1 lg:absolute lg:right-3 lg:top-3">
+        <div className="flex shrink-0 flex-wrap justify-end gap-1 sm:gap-2 short:absolute short:right-1.5 short:top-1.5 short:z-10 short:max-w-[45%] short:gap-1 lg:absolute lg:right-3 lg:top-3 lg:max-w-[40%]">
+          <HudButton label={`Tempo ${hud.speed}x (Taste S)`} onClick={cycleSpeed} active={hud.speed > 1}>
+            {`${hud.speed}x`}
+          </HudButton>
+          <AutoPilotButton available={hud.autoPilotAvailable} active={hud.autoPilot} onClick={toggleAutoPilot} />
+          <button
+            type="button"
+            onClick={cycleDamageNumbers}
+            title="Schadenszahlen: Alle, nur kritische Treffer oder keine"
+            className="flex h-10 flex-col items-center justify-center rounded-xl border-2 border-stone-900 bg-white/90 px-1.5 text-[10px] font-black leading-tight text-stone-900 shadow-[0_3px_0_0_#1c1917] transition hover:bg-white active:translate-y-0.5 active:shadow-none short:h-8 short:rounded-lg short:text-[9px]"
+          >
+            <span className="text-stone-500">Zahlen</span>
+            <span>{DAMAGE_NUMBER_LABEL[settings.damageNumbers]}</span>
+          </button>
           <HudButton label={muted ? 'Ton an' : 'Ton aus'} onClick={toggleMute}>
             {muted ? '🔇' : '🔊'}
           </HudButton>
@@ -305,6 +387,19 @@ export function GameScreen({
             {hud.paused ? '▶' : '⏸'}
           </HudButton>
         </div>
+
+        {hud.boss && hud.status === 'playing' && (
+          <div
+            className={
+              bossTop === null
+                ? 'basis-full'
+                : 'absolute left-1/2 z-10 w-[min(92%,34rem)] -translate-x-1/2'
+            }
+            style={bossTop === null ? undefined : { top: bossTop + 6 }}
+          >
+            <BossBar key={hud.boss.uid} boss={hud.boss} />
+          </div>
+        )}
         </div>
 
         <canvas ref={canvasRef} className="block h-auto w-full" />
@@ -604,18 +699,148 @@ function UnitSlot({ slot, hotkey, onDeploy }: UnitSlotProps) {
   );
 }
 
-function HudButton({ label, onClick, children }: { label: string; onClick: () => void; children: string }) {
+function HudButton({
+  label,
+  onClick,
+  active = false,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  /** Hervorgehoben, z. B. bei erhöhtem Tempo. */
+  active?: boolean;
+  children: string;
+}) {
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
       onClick={onClick}
-      className="flex h-10 w-10 items-center justify-center rounded-xl border-2 short:h-8 short:w-8 short:rounded-lg short:text-base border-stone-900 bg-white/90 text-lg shadow-[0_3px_0_0_#1c1917] transition hover:bg-white active:translate-y-0.5 active:shadow-none"
+      className={`flex h-10 w-10 items-center justify-center rounded-xl border-2 border-stone-900 text-lg font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none short:h-8 short:w-8 short:rounded-lg short:text-base ${
+        active ? 'bg-amber-300 text-stone-900 hover:bg-amber-200' : 'bg-white/90 hover:bg-white'
+      }`}
     >
       {children}
     </button>
   );
+}
+
+/** Umschalter der Auto-Rudel-CPU: leuchtet grün, solange die KI steuert; vor Stage 1-3 gesperrt. */
+function AutoPilotButton({ available, active, onClick }: { available: boolean; active: boolean; onClick: () => void }) {
+  if (!available) {
+    return (
+      <span
+        title="Die Auto-Rudel-CPU wird nach Stage 1-3 freigeschaltet."
+        className="flex h-10 items-center rounded-xl border-2 border-stone-900 bg-stone-300/90 px-2 text-xs font-black text-stone-600 shadow-[0_3px_0_0_#1c1917] short:h-8 short:rounded-lg short:text-[10px]"
+      >
+        🔒 AUTO
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      title="Auto-Rudel-CPU: Die KI schickt Blocker, baut den Napf aus und spart auf deine stärksten Hunde (Taste A)"
+      className={`flex h-10 items-center rounded-xl border-2 border-stone-900 px-2 text-xs font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none short:h-8 short:rounded-lg short:text-[10px] ${
+        active
+          ? 'animate-pulse bg-lime-400 text-stone-900 shadow-[0_0_14px_2px_rgba(163,230,53,0.9)]'
+          : 'bg-white/90 text-stone-900 hover:bg-white'
+      }`}
+    >
+      {active ? '🤖 AUTO: AN' : '🤖 AUTO: AUS'}
+    </button>
+  );
+}
+
+/**
+ * Großer Boss-Lebensbalken: Name, Attribute, exakte HP und Kerben an den Schwellen, an denen der Boss
+ * Verstärkung ruft. Ein heller Nachlauf-Balken zeigt den gerade erlittenen Schaden.
+ */
+function BossBar({ boss }: { boss: BossHud }) {
+  const ratio = boss.maxHp > 0 ? Math.min(1, Math.max(0, boss.hp / boss.maxHp)) : 0;
+  const width = `${ratio * 100}%`;
+  return (
+    <div
+      role="status"
+      aria-label={`${boss.name}: ${boss.hp} von ${boss.maxHp} HP`}
+      className="rounded-xl border-2 border-stone-900 bg-stone-900/90 px-2 pb-1 pt-0.5 text-white shadow-[0_3px_0_0_#1c1917] short:rounded-lg short:px-1.5 short:pb-0.5 short:pt-0"
+    >
+      <div className="flex items-center gap-1.5 text-xs font-black short:text-[10px]">
+        <span aria-hidden>{TRAIT_ICON.BOSS}</span>
+        <span className="truncate">{boss.name}</span>
+        {boss.traits.map((trait) => (
+          <span
+            key={trait}
+            title={TRAIT_INFO[trait].label}
+            className="shrink-0 rounded px-1 text-[10px] font-black text-stone-900 short:text-[9px]"
+            style={{ backgroundColor: TRAIT_INFO[trait].color }}
+          >
+            {TRAIT_ICON[trait]} <span className="max-sm:hidden">{TRAIT_INFO[trait].label}</span>
+          </span>
+        ))}
+        {boss.others > 0 && (
+          <span className="shrink-0 rounded-full bg-red-600 px-1.5 text-[10px] short:text-[9px]">+{boss.others} Boss</span>
+        )}
+        <span className="ml-auto shrink-0 tabular-nums">
+          {boss.hp.toLocaleString('de-DE')} / {boss.maxHp.toLocaleString('de-DE')} HP
+        </span>
+      </div>
+      <div className="relative mt-0.5 h-3.5 overflow-hidden rounded-full border-2 border-stone-950 bg-stone-700 short:h-2.5">
+        <div className="absolute inset-y-0 left-0 bg-amber-100/70 transition-[width] delay-300 duration-700" style={{ width }} />
+        <div
+          className="absolute inset-y-0 left-0 bg-gradient-to-r from-red-600 via-fuchsia-600 to-violet-600 transition-[width] duration-150"
+          style={{ width }}
+        >
+          <div className="absolute inset-0 animate-pulse bg-white/15" />
+        </div>
+        {boss.thresholds.map((threshold) => (
+          <span
+            key={threshold}
+            title={`Bei ${Math.round(threshold * 100)} % ruft der Boss Verstärkung`}
+            className={`absolute inset-y-0 w-0.5 ${ratio < threshold ? 'bg-stone-400/60' : 'bg-white'}`}
+            style={{ left: `${threshold * 100}%` }}
+          />
+        ))}
+      </div>
+      {boss.thresholds.length > 0 && (
+        <div className="relative h-3 text-[9px] font-bold text-stone-300 short:hidden">
+          {boss.thresholds.map((threshold) => (
+            <span key={threshold} className="absolute -translate-x-1/2" style={{ left: `${threshold * 100}%` }}>
+              {Math.round(threshold * 100)} %
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Unterkante eines schwebenden HUD-Kastens relativ zum Spielfeld-Rahmen, oder null, solange der Kasten
+ * im Hochformat als normale Zeile über dem Spielfeld steht. Darunter hängt der Boss-Lebensbalken.
+ */
+function useFloatingBottom(ref: RefObject<HTMLElement | null>): number | null {
+  const [bottom, setBottom] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => {
+      const floating = getComputedStyle(element).position === 'absolute';
+      setBottom(floating ? element.offsetTop + element.offsetHeight : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [ref]);
+  return bottom;
 }
 
 /** Arena-Endbildschirm: Wertungsänderung und Belohnung; bis der Server antwortet, ein Hinweis. */

@@ -1,4 +1,4 @@
-# The Battle Dogs – v12.0 DogRenderer und Anti-Cheat
+# The Battle Dogs – v13.0 Komfort-Update
 
 2D-Lane-Defense mit Hunden. React + TypeScript + Tailwind für Menü und HUD,
 eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedural.
@@ -7,6 +7,51 @@ eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedu
 Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHub Actions
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
+
+## Deck-Presets und schrittweise Menü-Freischaltung (v13.0, Schritt 2)
+
+- **3 Deck-Presets:** Im Zwinger gibt es den neuen Tab **🃏 Decks**. Dort liegen drei speicherbare Decks
+  („Allrounder“, „Anti-Metall“, „Dojo / Boss“). Jedes lässt sich umbenennen (höchstens 20 Zeichen) und eigenständig bestücken.
+  In der Kampfvorbereitung (Gegner-Radar) wechselst du das Deck mit den Tabs `Deck 1 | Deck 2 | Deck 3` per Klick.
+- **Speicherstand:** Neu sind `deckPresets`, `activePresetIndex` und `featuresAnnounced`. `deck` bleibt das Deck des aktiven
+  Presets, damit ältere Versionen und Cloud-Saves weiter funktionieren. Bei alten Ständen landet das bisherige Deck in allen
+  drei Presets.
+- **Freischaltung im Hauptmenü:** Gesperrte Bereiche bleiben mit 🔒 und dem Hinweis „Freigeschaltet nach Stage X-Y“
+  sichtbar. Für jeden neu freigeschalteten Bereich erscheint einmal ein Jubel-Banner.
+
+  | Bereich | frei nach |
+  |---|---|
+  | Kampagne, Zwinger | sofort |
+  | Kapseln (Gacha) | Stage 1-2 |
+  | AUTO-Kampf | Stage 1-3 |
+  | Tech-Labor, Hütten-Aufsätze | Stage 1-4 |
+  | Dojo, Bestenliste | Stage 1-5 |
+  | Event-Kalender | Stage 2-3 |
+  | Arena, Rudel-Clans | Stage 2-5 |
+  | Opferschrein | Stage 3-5 |
+  | Alpha-Prestige | Stage 6-5 |
+
+  Nach einer Wiedergeburt bleibt alles frei. Bei alten Ständen gilt alles bereits Freie als angekündigt, damit keine
+  Banner-Flut entsteht.
+- **⚙️ Einstellungen:** Der Schalter „Alle Menüs sofort entsperren (Test-Modus)“ gilt nur auf diesem Gerät und ändert den
+  Spielstand nicht.
+
+## Kampf-Komfort: Tempo, Auto-Kampf, Schadenszahlen und Boss-Balken (v13.0, Schritt 1)
+
+- **2x / 3x Tempo:** Der Knopf oben rechts im Kampf-HUD (oder Taste S) schaltet 1x → 2x → 3x. Die Engine rechnet
+  dabei jeden 1/60-s-Schritt zwei- bzw. dreimal (`GameEngine.advance`, Sub-Steps) statt mit größerem Zeitschritt,
+  damit Kollisionen, Reichweiten und Rückstöße exakt gleich bleiben. Der 3:00-Countdown im Dojo läuft im selben Tempo mit.
+- **Auto-Rudel-CPU kostenlos:** Ab Stage 1-3 (und nach jeder Wiedergeburt) gibt es im HUD den Knopf `AUTO: AN / AUS`
+  (Taste A). Die KI hält 2 günstige Nahkampf-Blocker an der Front, sobald Gegner in der Nähe sind (3 bei Bossen oder
+  Gruppen), baut den Fressnapf aus, wenn die Front steht, spart gezielt auf den teuersten Angreifer und zündet den
+  Hütten-Aufsatz. Manuelles Eingreifen geht jederzeit.
+- **Festungs-Schild** (50 🦴) ersetzt den alten Auto-CPU-Booster: Die Hütte startet mit +30 % HP.
+- **Schadenszahlen-Filter:** `Zahlen: Alle / Nur Crit / Aus` im HUD. Hinweise wie „AUSGEWICHEN“ bleiben sichtbar.
+- **Boss-Lebensbalken:** Sobald ein Boss auf dem Feld ist, zeigt ein großer Balken unter der Wellen-Anzeige Name,
+  Attribute, exakte HP und Kerben an den Schwellen, an denen er Verstärkung ruft. Mehrere Bosse: der vorderste plus
+  Badge `+1 Boss`.
+- Tempo, AUTO und Zahlen-Filter merkt sich das Gerät unter `battle-dogs-battle-settings-v1`; der Spielstand bleibt
+  unverändert.
 
 ## Datengetriebener DogRenderer und Bestenlisten-Schutz (v12.0)
 
@@ -208,7 +253,7 @@ Alle Kurven und Werte stehen in `src/game/economy.ts` und `src/game/boosters.ts`
   |---|---|---|
   | 📡 100%-Schatz-Radar | 150 🦴 | Sieg bringt garantiert den Gold-Schatz (nur Kampagnen-Stages) |
   | 🍲 Max-Napf-Start | 100 🦴 | Fressnapf beginnt auf Level 8 |
-  | 🤖 Auto-Rudel-CPU | 50 🦴 | KI baut den Napf aus, schickt Hunde und zündet den Aufsatz |
+  | 🛡️ Festungs-Schild | 50 🦴 | Hundehütte startet mit +30 % Bonus-HP (ersetzt ab v13 die Auto-Rudel-CPU, die jetzt kostenlos ist) |
   | 🎯 Scharfschützen-Hund | 100 🦴 | Alle 8 s ein Krit-Schuss vom Hüttendach auf den stärksten Gegner mit Rückstoß (Bosse bleiben stehen) |
 
 Alte Spielstände bleiben gültig: Fehlende Techs starten bei 0, Schrein und Rang-Auszahlung bei 0, Hütte und

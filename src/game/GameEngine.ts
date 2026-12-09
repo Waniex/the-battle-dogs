@@ -44,10 +44,12 @@ import { ARENA, defenseLevel, type ArenaDefenseEntry } from './arena';
 import { DOJO, dojoRankForScore } from './dojo';
 import { dogStatMultiplier, type BattleSetup } from './progress';
 import { houseHpMultiplier, regenMultiplier, siloMultiplier, towerCoolingMultiplier } from './economy';
-import { SNIPER, type BoosterId } from './boosters';
+import { FORTRESS_SHIELD, SNIPER, type BoosterId } from './boosters';
+import type { BattleSpeed, DamageTag } from './battleSettings';
 import { newGamePlusMultiplier } from './prestige';
 import type {
   Base,
+  BossHud,
   DogId,
   Effect,
   EffectKind,
@@ -76,6 +78,29 @@ const SHOVE = { duration: 0.26, distance: 30, height: 10 } as const;
 /** Flugbahn, wenn ein Treffer mit PUSHBACK einen Hund zurückstößt. */
 const PUSH = { duration: 0.32, height: 16 } as const;
 const DEATH_FADE = 0.35;
+
+/** Auto-Rudel-CPU: Takt, Abstände zur Hundehütte und Spar-Regeln. */
+const AUTO_PILOT = {
+  /** Sekunden zwischen zwei Entscheidungen. */
+  interval: 0.25,
+  /** Gegner so nah an der Hütte gelten als Gefahr: Aufsatz zünden, Napf ruhen lassen. */
+  dangerDistance: 260,
+  /** Gegner so nah an der Hütte gelten als „in der Nähe“: Blocker an die Front. */
+  threatDistance: 650,
+  /** Ab so vielen Gegnern (oder mit Boss) hält die CPU 3 statt 2 Blocker an der Front. */
+  crowd: 4,
+  minBlockers: 2,
+  maxBlockers: 3,
+  /** Blocker sind Nahkämpfer mit kürzerer Reichweite und höchstens diesem Preis. */
+  meleeRange: 100,
+  blockerMaxCost: 300,
+  /** Ist der teuerste Angreifer in so vielen Sekunden bezahlbar, spart die CPU auf ihn. */
+  saveSeconds: 4,
+  /** Gespart wird nur auf Angreifer, deren Cooldown höchstens so lange läuft. */
+  saveCooldown: 3,
+  /** Solange das Lager unter diesem Anteil liegt, spart die CPU auf den nächsten Napf-Ausbau. */
+  bowlReserve: 0.85,
+} as const;
 const SPAWN_OFFSET = 30;
 
 /** Hunde, die im Nahkampf zubeißen statt zu kratzen. */
@@ -163,6 +188,10 @@ export class GameEngine {
   suddenDeath = false;
   /** Sudden Death: true, sobald die 30-Sekunden-Warnung lief. */
   private suddenDeathWarned = false;
+  /** Kampfgeschwindigkeit: So viele Logik-Schritte laufen je Zeitschritt (Sub-Steps). */
+  speed: BattleSpeed = 1;
+  /** Auto-Rudel-CPU: true, solange die KI das Deck steuert. */
+  autoPilot = false;
   /** Auto-Rudel-CPU: Sekunden bis zur nächsten Entscheidung. */
   private autoTimer = 0;
   /** Arena: Rest-Cooldown je Verteidiger (gleiche Reihenfolge wie das Verteidigungs-Team). */
@@ -200,7 +229,9 @@ export class GameEngine {
 
   reset(): void {
     const { stage, upgrades } = this.setup;
-    const houseHp = Math.round(DOG_BASE_HP * houseHpMultiplier(upgrades.house));
+    // Festungs-Schild: Die Hütte startet mit +30 % HP.
+    const shield = this.hasBooster('fortressShield') ? FORTRESS_SHIELD.hpFactor : 1;
+    const houseHp = Math.round(DOG_BASE_HP * houseHpMultiplier(upgrades.house) * shield);
     this.dogBase = { side: 'dog', x: WORLD.dogBaseX, hp: houseHp, maxHp: houseHp, shake: 0, invincible: false };
     this.enemyBase = {
       side: 'enemy',
@@ -501,6 +532,32 @@ export class GameEngine {
     if (this.status === 'playing') this.paused = !this.paused;
   }
 
+  /** Stellt die Kampfgeschwindigkeit ein: 1x, 2x oder 3x. */
+  setSpeed(speed: BattleSpeed): void {
+    this.speed = speed;
+  }
+
+  /** Ob die kostenlose Auto-Rudel-CPU in diesem Kampf eingeschaltet werden darf. */
+  get autoPilotAvailable(): boolean {
+    return this.setup.autoPilotAvailable === true;
+  }
+
+  /** Schaltet die Auto-Rudel-CPU ein oder aus; ohne Freischaltung bleibt sie aus. */
+  setAutoPilot(on: boolean): void {
+    this.autoPilot = on && this.autoPilotAvailable;
+    this.autoTimer = 0;
+  }
+
+  /**
+   * Ein fester Zeitschritt in Kampfgeschwindigkeit: Bei 2x und 3x läuft die Simulation zwei- bzw. dreimal
+   * mit demselben kleinen dt (Sub-Steps) statt einmal mit vergrößertem dt. So werden Kollisionen,
+   * Reichweiten-Checks und Rückstöße nie übersprungen, und alle Timer, auch der Dojo-Countdown,
+   * laufen genau im gewählten Tempo.
+   */
+  advance(step: number): void {
+    for (let i = 0; i < this.speed; i++) this.update(step);
+  }
+
   // ---------------------------------------------------------------- Abfragen
 
   get mode(): GameMode {
@@ -592,6 +649,29 @@ export class GameEngine {
       boosters: [...this.boosters],
       sniperCharge: this.hasBooster('sniper') ? 1 - this.sniperTimer / SNIPER.interval : 0,
       nextDefender: this.defense[this.defenderIndex]?.dog ?? null,
+      speed: this.speed,
+      autoPilotAvailable: this.autoPilotAvailable,
+      autoPilot: this.autoPilot,
+      boss: this.bossHud(),
+    };
+  }
+
+  /** Vorderster lebender Boss (der Hundehütte am nächsten) für den großen Lebensbalken im HUD. */
+  private bossHud(): BossHud | null {
+    const bosses = this.units.filter(
+      (unit) => unit.side === 'enemy' && unit.hp > 0 && unit.state !== 'dead' && unit.def.traits.includes('BOSS'),
+    );
+    if (bosses.length === 0) return null;
+    const lead = bosses.reduce((front, unit) => (unit.x < front.x ? unit : front));
+    return {
+      uid: lead.uid,
+      kind: lead.kind,
+      name: lead.def.name,
+      traits: lead.def.traits.filter((trait) => trait !== 'BOSS'),
+      hp: Math.ceil(lead.hp),
+      maxHp: lead.maxHp,
+      thresholds: (lead.def.phaseSummons ?? []).map((phase) => phase.below),
+      others: bosses.length - 1,
     };
   }
 
@@ -625,7 +705,7 @@ export class GameEngine {
     if (this.mode === 'ARENA') this.updateArena(dt);
     else this.updateWaves(dt);
     if (this.hasSuddenDeath) this.updateSuddenDeath();
-    if (this.hasBooster('autoCpu')) this.updateAutoPilot(dt);
+    if (this.autoPilot) this.updateAutoPilot(dt);
     if (this.hasBooster('sniper')) this.updateSniper(dt);
     this.updateShockwaves(dt);
     this.updateMortarShells(dt);
@@ -638,38 +718,79 @@ export class GameEngine {
   // ---------------------------------------------------------------- Kampf-Booster
 
   /**
-   * Auto-Rudel-CPU, viermal pro Sekunde: zündet den Aufsatz bei Gruppen, Bossen oder Gefahr an der Hütte,
-   * baut den Napf in ruhigen Momenten aus und schickt sonst die teuersten bereiten Hunde zuerst.
-   * Der Spieler kann jederzeit selbst eingreifen.
+   * Auto-Rudel-CPU, viermal pro Sekunde:
+   * 1. Zündet den Hütten-Aufsatz bei Gruppen, Bossen oder Gefahr an der Hütte.
+   * 2. Sind Gegner in der Nähe, hält sie 2 günstige Blocker an der Front, bei Bossen oder Gruppen 3.
+   * 3. Steht die Front, baut sie den Fressnapf aus und spart dafür, solange das Lager nicht fast voll ist.
+   * 4. Danach spart sie gezielt auf den teuersten Angreifer, wenn er in wenigen Sekunden bezahlbar ist,
+   *    und schickt sonst alle bereiten Hunde, teuerste zuerst; günstige Blocker füllen die Lücken.
+   * Der Spieler kann jederzeit selbst Hunde schicken oder die CPU ausschalten.
    */
   private updateAutoPilot(dt: number): void {
     this.autoTimer -= dt;
     if (this.autoTimer > 0) return;
-    this.autoTimer = 0.25;
+    this.autoTimer = AUTO_PILOT.interval;
 
     const enemies = this.units.filter((unit) => unit.side === 'enemy' && unit.hp > 0 && unit.state !== 'dead');
-    const danger = enemies.some((unit) => unit.x < this.dogBase.x + 260);
-    const threat = danger || enemies.some((unit) => unit.x < this.dogBase.x + 520);
+    const front = enemies.reduce((nearest, unit) => Math.min(nearest, unit.x), Number.POSITIVE_INFINITY);
+    const danger = front < this.dogBase.x + AUTO_PILOT.dangerDistance;
+    const nearby = front < this.dogBase.x + AUTO_PILOT.threatDistance;
     const boss = enemies.some((unit) => unit.def.traits.includes('BOSS'));
-    if (this.towerCharge >= this.towerChargeSeconds && (enemies.length >= 4 || boss || danger)) this.fireTower();
+    if (this.towerCharge >= this.towerChargeSeconds && (enemies.length >= AUTO_PILOT.crowd || boss || danger)) {
+      this.fireTower();
+    }
 
+    const { blockers, attackers } = this.autoPilotRoles();
+
+    // Blocker an die Front, günstigster zuerst.
+    let frontStable = true;
+    if (nearby) {
+      const wanted = boss || enemies.length >= AUTO_PILOT.crowd ? AUTO_PILOT.maxBlockers : AUTO_PILOT.minBlockers;
+      let onField = this.units.filter((unit) => unit.side === 'dog' && unit.hp > 0 && blockers.includes(unit.kind as DogId)).length;
+      for (const id of blockers) {
+        if (onField >= wanted) break;
+        if (this.canAutoDeploy(id) && this.deploy(id)) onField++;
+      }
+      frontStable = onField >= wanted;
+    }
+
+    // Fressnapf, sobald die Front steht.
     const bowlCost = this.bowlUpgradeCost();
-    if (bowlCost !== null && !threat) {
+    if (bowlCost !== null && frontStable && !danger) {
       if (this.treats >= bowlCost) this.upgradeBowl();
-      // Napf zuerst: Gespart wird nur, solange das Lager nicht fast voll ist.
-      if (this.treats < this.maxTreats * 0.85) return;
+      if (this.treats < this.maxTreats * AUTO_PILOT.bowlReserve) return;
     }
 
-    const ready = this.setup.deck
-      .filter((id) => {
-        const def = getDogDef(id, this.setup.forms[id]);
-        return !this.isBlocked(id) && this.cooldowns[id] <= 0 && this.treats >= def.cost;
-      })
-      .sort((a, b) => getDogDef(b, this.setup.forms[b]).cost - getDogDef(a, this.setup.forms[a]).cost);
-    for (const id of ready) {
-      if (this.dogsOnField >= this.deployLimit) break;
-      if (this.treats >= getDogDef(id, this.setup.forms[id]).cost) this.deploy(id);
+    // Sparziel: der teuerste Angreifer, dessen Cooldown bald abläuft.
+    const goal = attackers.find((id) => !this.isBlocked(id) && this.cooldowns[id] <= AUTO_PILOT.saveCooldown);
+    if (goal) {
+      const cost = getDogDef(goal, this.setup.forms[goal]).cost;
+      if (this.canAutoDeploy(goal)) this.deploy(goal);
+      else if (cost <= this.maxTreats && cost - this.treats <= this.regenPerSecond * AUTO_PILOT.saveSeconds) return;
     }
+    // Was übrig ist, geht an alle bereiten Hunde, teuerste zuerst; günstige Blocker füllen die Lücken.
+    for (const id of [...attackers, ...blockers]) {
+      if (this.canAutoDeploy(id)) this.deploy(id);
+    }
+  }
+
+  /**
+   * Rollen im Deck für die Auto-Rudel-CPU: Blocker sind die zwei günstigsten Nahkämpfer (ohne passende
+   * Nahkämpfer die zwei günstigsten Hunde), Angreifer alle übrigen vom teuersten zum günstigsten.
+   */
+  private autoPilotRoles(): { blockers: DogId[]; attackers: DogId[] } {
+    const defOf = (id: DogId) => getDogDef(id, this.setup.forms[id]);
+    const byCost = this.setup.deck.filter((id) => !this.isBlocked(id)).sort((a, b) => defOf(a).cost - defOf(b).cost);
+    const melee = byCost.filter((id) => defOf(id).attackRange < AUTO_PILOT.meleeRange && defOf(id).cost <= AUTO_PILOT.blockerMaxCost);
+    const blockers = (melee.length > 0 ? melee : byCost).slice(0, 2);
+    const attackers = byCost.filter((id) => !blockers.includes(id)).reverse();
+    return { blockers, attackers };
+  }
+
+  /** Ob die CPU diesen Hund jetzt schicken kann, ohne eine Ablehnung auszulösen. */
+  private canAutoDeploy(id: DogId): boolean {
+    const def = getDogDef(id, this.setup.forms[id]);
+    return !this.isBlocked(id) && this.cooldowns[id] <= 0 && this.treats >= def.cost && this.dogsOnField < this.deployLimit;
   }
 
   // ---------------------------------------------------------------- Eskalation
@@ -1392,7 +1513,7 @@ export class GameEngine {
     const amount = toxicDamage(attacker.def, target.def, target.maxHp);
     if (amount <= 0) return;
     const y = -target.y - (target.def.hoverHeight ?? 0) - 70;
-    this.addEffect('text', target.x, y, 0.8, `GIFT −${amount}`, '#69db7c', target.x, 0, 14);
+    this.addEffect('text', target.x, y, 0.8, `GIFT −${amount}`, '#69db7c', target.x, 0, 14, 'hit');
     this.applyDamage(target, { amount, kind: 'normal' }, KNOCKBACK.distance, 'none');
   }
 
@@ -1442,23 +1563,23 @@ export class GameEngine {
     switch (hit.kind) {
       case 'crit':
         this.addEffect('bolt', target.x, y, 0.3, '', '#ffd43b');
-        this.addEffect('text', target.x, y - 30, 0.9, 'CRIT!', '#ffd43b', target.x, y, 26);
-        this.addEffect('text', target.x + 4, y - 8, 0.8, String(hit.amount), '#fff3bf', target.x, y, 17);
+        this.addEffect('text', target.x, y - 30, 0.9, 'CRIT!', '#ffd43b', target.x, y, 26, 'crit');
+        this.addEffect('text', target.x + 4, y - 8, 0.8, String(hit.amount), '#fff3bf', target.x, y, 17, 'crit');
         break;
       case 'strong':
         if (massive) {
-          this.addEffect('text', target.x, y - 30, 0.9, '3x KONTER!', '#ff6b35', target.x, y, 20);
-          this.addEffect('text', target.x + 4, y - 8, 0.8, `${hit.amount}!`, '#ff922b', target.x, y, 19);
+          this.addEffect('text', target.x, y - 30, 0.9, '3x KONTER!', '#ff6b35', target.x, y, 20, 'hit');
+          this.addEffect('text', target.x + 4, y - 8, 0.8, `${hit.amount}!`, '#ff922b', target.x, y, 19, 'hit');
         } else {
-          this.addEffect('text', target.x, y - 16, 0.8, `${hit.amount}!`, '#ff922b', target.x, y, 21);
+          this.addEffect('text', target.x, y - 16, 0.8, `${hit.amount}!`, '#ff922b', target.x, y, 21, 'hit');
         }
         break;
       case 'blocked':
         this.addEffect('shield', target.x, y - 6, 0.35, '', '#ced4da');
-        this.addEffect('text', target.x, y - 10, 0.45, String(hit.amount), '#adb5bd', target.x, y, 12);
+        this.addEffect('text', target.x, y - 10, 0.45, String(hit.amount), '#adb5bd', target.x, y, 12, 'hit');
         break;
       case 'resisted':
-        this.addEffect('text', target.x, y - 10, 0.5, String(hit.amount), '#74c0fc', target.x, y, 12);
+        this.addEffect('text', target.x, y - 10, 0.5, String(hit.amount), '#74c0fc', target.x, y, 12, 'hit');
         break;
       default:
         this.addEffect(
@@ -1468,6 +1589,10 @@ export class GameEngine {
           0.6,
           String(hit.amount),
           target.side === 'dog' ? '#ff6b6b' : '#ffffff',
+          target.x,
+          y - 14,
+          16,
+          'hit',
         );
     }
   }
@@ -1559,11 +1684,11 @@ export class GameEngine {
     if (base.invincible) {
       // Der Kratzbaum verliert keine HP; jeder Treffer zählt voll auf den Punktestand.
       this.score += amount;
-      this.addEffect('text', edge, -70, 0.6, `+${amount}`, '#ffd43b');
+      this.addEffect('text', edge, -70, 0.6, `+${amount}`, '#ffd43b', edge, -70, 16, 'hit');
       return;
     }
     base.hp = Math.max(0, base.hp - amount);
-    this.addEffect('text', edge, -70, 0.6, String(amount), base.side === 'dog' ? '#ff6b6b' : '#ffffff');
+    this.addEffect('text', edge, -70, 0.6, String(amount), base.side === 'dog' ? '#ff6b6b' : '#ffffff', edge, -70, 16, 'hit');
 
     if (base.side === 'enemy' && base.hp > 0) this.fireBossTriggers(base.hp / base.maxHp);
   }
@@ -1638,8 +1763,9 @@ export class GameEngine {
     toX = x,
     toY = y,
     size = 16,
+    damage?: DamageTag,
   ): void {
-    this.effects.push({ kind, x, y, toX, toY, age: 0, life, text, color, size });
+    this.effects.push({ kind, x, y, toX, toY, age: 0, life, text, color, size, ...(damage ? { damage } : {}) });
   }
 
   private updateEffects(dt: number): void {

@@ -1,3 +1,4 @@
+import type { BattleSpeed, DamageTag } from './battleSettings';
 import type { BoosterId } from './boosters';
 
 export type Side = 'dog' | 'enemy';
@@ -349,6 +350,8 @@ export interface Effect {
   color: string;
   /** Schriftgröße für 'text' in Welt-Pixeln. */
   size: number;
+  /** Schadenszahl ('crit' oder 'hit'); der Schadenszahlen-Filter im HUD blendet sie danach aus. */
+  damage?: DamageTag;
 }
 
 /** Schallwelle (Bell-Kanone), Wasserwelle (Hydranten-Werfer) oder Druckwelle (Boss), die über die Lane läuft. */
@@ -472,4 +475,27 @@ export interface HudSnapshot {
   boosters: BoosterId[];
   /** Scharfschütze: Ladestand bis zum nächsten Schuss von 0 bis 1 (0 ohne Booster). */
   sniperCharge: number;
+  /** Gewählte Kampfgeschwindigkeit (Logik-Schritte pro Zeitschritt). */
+  speed: BattleSpeed;
+  /** Ob die Auto-Rudel-CPU in diesem Kampf eingeschaltet werden kann. */
+  autoPilotAvailable: boolean;
+  /** Ob die Auto-Rudel-CPU gerade steuert. */
+  autoPilot: boolean;
+  /** Vorderster lebender Boss für den großen Lebensbalken; null ohne Boss auf dem Feld. */
+  boss: BossHud | null;
+}
+
+/** Großer Boss-Lebensbalken im HUD. */
+export interface BossHud {
+  uid: number;
+  kind: UnitKind;
+  name: string;
+  /** Attribute außer BOSS, z. B. FELINE oder ARMORED. */
+  traits: Trait[];
+  hp: number;
+  maxHp: number;
+  /** HP-Anteile, bei denen der Boss Verstärkung ruft (absteigend, z. B. 0,75 / 0,5 / 0,25). */
+  thresholds: number[];
+  /** Weitere lebende Bosse auf dem Feld. */
+  others: number;
 }

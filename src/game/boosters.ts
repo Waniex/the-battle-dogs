@@ -3,9 +3,9 @@
  * und genau für diesen Kampf gelten.
  */
 
-export type BoosterId = 'treasureRadar' | 'maxBowl' | 'autoCpu' | 'sniper';
+export type BoosterId = 'treasureRadar' | 'maxBowl' | 'fortressShield' | 'sniper';
 
-export const BOOSTER_ORDER: ReadonlyArray<BoosterId> = ['treasureRadar', 'maxBowl', 'autoCpu', 'sniper'];
+export const BOOSTER_ORDER: ReadonlyArray<BoosterId> = ['treasureRadar', 'maxBowl', 'fortressShield', 'sniper'];
 
 export interface BoosterDef {
   name: string;
@@ -32,11 +32,11 @@ export const BOOSTERS: Record<BoosterId, BoosterDef> = {
     description: 'Der Kampf beginnt mit dem Fressnapf auf Level 8.',
     stageOnly: false,
   },
-  autoCpu: {
-    name: 'Auto-Rudel-CPU',
-    icon: '🤖',
+  fortressShield: {
+    name: 'Festungs-Schild',
+    icon: '🛡️',
     cost: 50,
-    description: 'Eine KI baut den Napf aus, schickt deine Hunde und zündet den Aufsatz. Ideal zum Farmen.',
+    description: 'Die Hundehütte startet mit +30 % Bonus-HP.',
     stageOnly: false,
   },
   sniper: {
@@ -47,6 +47,9 @@ export const BOOSTERS: Record<BoosterId, BoosterDef> = {
     stageOnly: false,
   },
 };
+
+/** Festungs-Schild: Faktor auf die maximalen HP der eigenen Hütte. */
+export const FORTRESS_SHIELD = { hpFactor: 1.3 } as const;
 
 /** Scharfschütze: Takt, Schaden (Grundwert plus Anteil der Max-HP des Ziels, dazu immer ein Krit). */
 export const SNIPER = {

@@ -59,18 +59,22 @@ import {
 import { HOUSE_SKINS, HOUSE_SKIN_ORDER, type HouseSkinId } from '../game/houseSkins';
 import { Renderer } from '../game/Renderer';
 import type { AttachmentId, DogForm, DogId, DogTagKind } from '../game/types';
+import { FEATURES, unlockHint, type FeatureId } from '../game/features';
+import { DeckPresetTabs, DeckSlots, KennelPicker } from './DeckEditor';
 import { BigButton } from './GameScreen';
 import { UnitIcon } from './UnitIcon';
 
 /** Bereiche des Zwinger-Menüs. */
-export type UpgradeTab = 'dogs' | 'lab' | 'rank' | 'shrine' | 'attachments' | 'skins';
+export type UpgradeTab = 'dogs' | 'deck' | 'lab' | 'rank' | 'shrine' | 'attachments' | 'skins';
 
-const TABS: ReadonlyArray<{ id: UpgradeTab; label: string }> = [
+/** Bereiche mit Freischaltung (feature) bleiben bis dahin sichtbar, aber mit Schloss. */
+const TABS: ReadonlyArray<{ id: UpgradeTab; label: string; feature?: FeatureId }> = [
   { id: 'dogs', label: '🐕 Hunde' },
-  { id: 'lab', label: '🔬 Tech-Labor' },
+  { id: 'deck', label: '🃏 Decks' },
+  { id: 'lab', label: '🔬 Tech-Labor', feature: 'lab' },
   { id: 'rank', label: '🏅 Zwinger-Rang' },
-  { id: 'shrine', label: '🕯️ Opferschrein' },
-  { id: 'attachments', label: '🏠 Aufsätze' },
+  { id: 'shrine', label: '🕯️ Opferschrein', feature: 'shrine' },
+  { id: 'attachments', label: '🏠 Aufsätze', feature: 'attachments' },
   { id: 'skins', label: '🎨 Hütten-Design' },
 ];
 
@@ -86,6 +90,13 @@ interface UpgradeScreenProps {
   onDonate: (amount: number) => void;
   /** Kauft einen Hütten-Skin (und rüstet ihn aus) oder rüstet einen gekauften aus. */
   onHouseSkin: (id: HouseSkinId) => void;
+  /** Deck-Builder: Preset wechseln, umbenennen, Hund ins Deck oder auf die Bank, Reihenfolge ändern. */
+  onSelectPreset: (index: number) => void;
+  onRenamePreset: (index: number, name: string) => void;
+  onToggleDeck: (id: DogId) => void;
+  onMoveDeck: (id: DogId, direction: -1 | 1) => void;
+  /** Ob ein Bereich schon freigeschaltet ist (Fortschritt oder Test-Modus). */
+  isUnlocked: (id: FeatureId) => boolean;
   onReset: () => void;
   onBack: () => void;
 }
@@ -94,6 +105,54 @@ const FORM_LABEL: Record<DogForm, string> = { normal: 'Normal', evolved: 'Evolut
 
 function formatNumber(value: number): string {
   return Math.floor(value).toLocaleString('de-DE');
+}
+
+/** Platzhalter für einen noch gesperrten Bereich: was er bietet und wann er frei wird. */
+function LockedPanel({ feature }: { feature: FeatureId }) {
+  const info = FEATURES[feature];
+  return (
+    <section className="flex flex-col items-center gap-1 rounded-2xl border-4 border-dashed border-stone-400 bg-stone-50 p-6 text-center">
+      <span className="text-4xl" aria-hidden>
+        🔒
+      </span>
+      <h2 className="text-xl font-black">
+        {info.icon} {info.name}
+      </h2>
+      <p className="text-sm font-semibold text-stone-600">{info.description}</p>
+      <p className="rounded-lg bg-stone-900 px-3 py-1 text-sm font-black text-white">{unlockHint(feature)}</p>
+    </section>
+  );
+}
+
+interface DeckPanelProps {
+  progress: Progress;
+  onSelectPreset: (index: number) => void;
+  onRenamePreset: (index: number, name: string) => void;
+  onToggleDeck: (id: DogId) => void;
+  onMoveDeck: (id: DogId, direction: -1 | 1) => void;
+}
+
+/** Zwinger-Deck-Builder: drei speicherbare Decks mit Namen, Slots und alle eigenen Hunde. */
+function DeckPanel({ progress, onSelectPreset, onRenamePreset, onToggleDeck, onMoveDeck }: DeckPanelProps) {
+  const everyone = () => true;
+  return (
+    <>
+      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+        <h2 className="text-lg font-black">Deck-Presets</h2>
+        <p className="mb-2 text-xs font-semibold text-stone-600">
+          Drei Decks für verschiedene Gegner. Das aktive Deck ziehst du in jeden Kampf; vor dem Start wechselst du es auch
+          direkt im Gegner-Radar.
+        </p>
+        <DeckPresetTabs progress={progress} onSelect={onSelectPreset} onRename={onRenamePreset} />
+        <DeckSlots progress={progress} eligible={everyone} onToggle={onToggleDeck} onMove={onMoveDeck} />
+      </section>
+      <section className="rounded-2xl border-4 border-stone-900 bg-white p-3 shadow-[0_5px_0_0_#1c1917]">
+        <h2 className="text-lg font-black">Alle Hunde</h2>
+        <p className="mb-2 text-xs font-semibold text-stone-600">Antippen nimmt einen Hund ins aktive Deck oder setzt ihn auf die Bank.</p>
+        <KennelPicker progress={progress} traits={[]} eligible={everyone} onToggle={onToggleDeck} />
+      </section>
+    </>
+  );
 }
 
 /** HP und Schaden eines Hundes auf einem Gesamtlevel. */
@@ -160,10 +219,17 @@ export function UpgradeScreen({
   onSelectAttachment,
   onDonate,
   onHouseSkin,
+  onSelectPreset,
+  onRenamePreset,
+  onToggleDeck,
+  onMoveDeck,
+  isUnlocked,
   onReset,
   onBack,
 }: UpgradeScreenProps) {
   const [tab, setTab] = useState<UpgradeTab>(initialTab);
+  const tabFeature = TABS.find((entry) => entry.id === tab)?.feature;
+  const lockedFeature = tabFeature !== undefined && !isUnlocked(tabFeature) ? tabFeature : null;
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-3 p-3 lg:max-w-5xl text-stone-900 sm:gap-4 sm:p-4">
       <header className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
@@ -179,28 +245,49 @@ export function UpgradeScreen({
       </header>
 
       <nav className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:gap-2" role="tablist" aria-label="Bereiche">
-        {TABS.map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === entry.id}
-            onClick={() => setTab(entry.id)}
-            className={`rounded-xl border-4 border-stone-900 px-1 py-1.5 text-xs font-black leading-tight shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none sm:px-3 sm:text-sm ${
-              tab === entry.id ? 'bg-orange-400 text-white' : 'bg-white hover:bg-stone-100'
-            }`}
-          >
-            {entry.label}
-          </button>
-        ))}
+        {TABS.map((entry) => {
+          const locked = entry.feature !== undefined && !isUnlocked(entry.feature);
+          return (
+            <button
+              key={entry.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === entry.id}
+              onClick={() => setTab(entry.id)}
+              title={locked && entry.feature ? unlockHint(entry.feature) : undefined}
+              className={`rounded-xl border-4 border-stone-900 px-1 py-1.5 text-xs font-black leading-tight shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none sm:px-3 sm:text-sm ${
+                tab === entry.id ? 'bg-orange-400 text-white' : locked ? 'bg-stone-200 text-stone-500' : 'bg-white hover:bg-stone-100'
+              }`}
+            >
+              {locked ? `🔒 ${entry.label.replace(/^\S+\s/, '')}` : entry.label}
+            </button>
+          );
+        })}
       </nav>
 
-      {tab === 'dogs' && <DogPanel progress={progress} onPurchase={onPurchase} onSetForm={onSetForm} onUnlockTrueForm={onUnlockTrueForm} />}
-      {tab === 'lab' && <LabPanel progress={progress} onPurchase={onPurchase} />}
-      {tab === 'rank' && <RankPanel progress={progress} />}
-      {tab === 'shrine' && <ShrinePanel progress={progress} onDonate={onDonate} />}
-      {tab === 'attachments' && (
-        <AttachmentPanel progress={progress} onUpgradeAttachment={onUpgradeAttachment} onSelectAttachment={onSelectAttachment} />
+      {lockedFeature ? (
+        <LockedPanel feature={lockedFeature} />
+      ) : (
+        <>
+          {tab === 'dogs' && (
+            <DogPanel progress={progress} onPurchase={onPurchase} onSetForm={onSetForm} onUnlockTrueForm={onUnlockTrueForm} />
+          )}
+          {tab === 'deck' && (
+            <DeckPanel
+              progress={progress}
+              onSelectPreset={onSelectPreset}
+              onRenamePreset={onRenamePreset}
+              onToggleDeck={onToggleDeck}
+              onMoveDeck={onMoveDeck}
+            />
+          )}
+          {tab === 'lab' && <LabPanel progress={progress} onPurchase={onPurchase} />}
+          {tab === 'rank' && <RankPanel progress={progress} />}
+          {tab === 'shrine' && <ShrinePanel progress={progress} onDonate={onDonate} />}
+          {tab === 'attachments' && (
+            <AttachmentPanel progress={progress} onUpgradeAttachment={onUpgradeAttachment} onSelectAttachment={onSelectAttachment} />
+          )}
+        </>
       )}
       {tab === 'skins' && <SkinPanel progress={progress} onHouseSkin={onHouseSkin} />}
 
