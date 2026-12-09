@@ -8,6 +8,20 @@ Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHu
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
 
+## Aufgeräumtes Hauptmenü (v13.1)
+
+- **Untere Navigationsleiste** mit fünf Reitern statt der Kachel-Wand: 🗺️ Kampagne · 🐕 Zwinger · 🎁 Kapseln ·
+  ⚔️ Modi (Event-Kalender, Arena, Dojo-Saison, Hundeschul-Dojo) · 🏆 Mehr (Rudel-Clans, Bestenliste, Alpha-Prestige).
+  Gesperrte Reiter zeigen 🔒 und „ab 1-5“. Rote Punkte melden, wo etwas wartet: Duplikate, offene Rache,
+  Saison-Belohnung, Clan-Truhe oder eine bereite Wiedergeburt.
+- **Kampagne:** Ganz oben steht der große Knopf „▶ Weiter spielen: Stage X-Y“, darunter eine Zeile mit dem nächsten
+  Freischalt-Ziel. Die Weltkarte blättert mit „◀ Welt ▶“ statt sechs Welt-Kacheln. Sterne-Stufe und Welt-Bonus stehen in den
+  Stage-Details; die Sterne-Stufe erscheint erst, wenn 2★ offen ist. Der Alpha-Umschalter kommt erst ab Prestige 1.
+- **Ausgelagert:** Das Rudel lebt im Zwinger-Tab 🃏 Decks, die Gegnerliste im neuen Zwinger-Tab 📖 Lexikon, das Dojo im
+  Reiter Modi.
+- **Kopfzeile:** Der Live-Ticker bleibt. Account/Cloud-Save und Ton liegen jetzt in ⚙️ (roter Punkt bei Sync-Fehler);
+  die 🎁 Tagesbelohnung bleibt als eigenes Symbol.
+
 ## Deck-Presets und schrittweise Menü-Freischaltung (v13.0, Schritt 2)
 
 - **3 Deck-Presets:** Im Zwinger gibt es den neuen Tab **🃏 Decks**. Dort liegen drei speicherbare Decks

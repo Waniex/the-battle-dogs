@@ -61,11 +61,12 @@ import { Renderer } from '../game/Renderer';
 import type { AttachmentId, DogForm, DogId, DogTagKind } from '../game/types';
 import { FEATURES, unlockHint, type FeatureId } from '../game/features';
 import { DeckPresetTabs, DeckSlots, KennelPicker } from './DeckEditor';
+import { EnemyCodex } from './EnemyCodex';
 import { BigButton } from './GameScreen';
 import { UnitIcon } from './UnitIcon';
 
 /** Bereiche des Zwinger-Menüs. */
-export type UpgradeTab = 'dogs' | 'deck' | 'lab' | 'rank' | 'shrine' | 'attachments' | 'skins';
+export type UpgradeTab = 'dogs' | 'deck' | 'lab' | 'rank' | 'shrine' | 'attachments' | 'skins' | 'codex';
 
 /** Bereiche mit Freischaltung (feature) bleiben bis dahin sichtbar, aber mit Schloss. */
 const TABS: ReadonlyArray<{ id: UpgradeTab; label: string; feature?: FeatureId }> = [
@@ -76,6 +77,7 @@ const TABS: ReadonlyArray<{ id: UpgradeTab; label: string; feature?: FeatureId }
   { id: 'shrine', label: '🕯️ Opferschrein', feature: 'shrine' },
   { id: 'attachments', label: '🏠 Aufsätze', feature: 'attachments' },
   { id: 'skins', label: '🎨 Hütten-Design' },
+  { id: 'codex', label: '📖 Lexikon' },
 ];
 
 interface UpgradeScreenProps {
@@ -244,7 +246,7 @@ export function UpgradeScreen({
         </div>
       </header>
 
-      <nav className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:gap-2" role="tablist" aria-label="Bereiche">
+      <nav className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:gap-2" role="tablist" aria-label="Bereiche">
         {TABS.map((entry) => {
           const locked = entry.feature !== undefined && !isUnlocked(entry.feature);
           return (
@@ -283,6 +285,7 @@ export function UpgradeScreen({
           )}
           {tab === 'lab' && <LabPanel progress={progress} onPurchase={onPurchase} />}
           {tab === 'rank' && <RankPanel progress={progress} />}
+          {tab === 'codex' && <EnemyCodex />}
           {tab === 'shrine' && <ShrinePanel progress={progress} onDonate={onDonate} />}
           {tab === 'attachments' && (
             <AttachmentPanel progress={progress} onUpgradeAttachment={onUpgradeAttachment} onSelectAttachment={onSelectAttachment} />

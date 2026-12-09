@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GachaScreen } from './components/GachaScreen';
-import { BigButton, GameScreen } from './components/GameScreen';
+import { GameScreen } from './components/GameScreen';
 import { LeaderboardModal, type KennelNameResult } from './components/LeaderboardModal';
 import { PrepScreen } from './components/PrepScreen';
 import { WorldMap, currentStage, formatMultiplier, stageRewardText } from './components/WorldMap';
-import { UnitIcon } from './components/UnitIcon';
 import { UpgradeScreen, type UpgradeTab } from './components/UpgradeScreen';
 import { BoosterPanel } from './components/BoosterPanel';
 import { SettingsModal } from './components/SettingsModal';
+import { BottomNav, type NavTab } from './components/BottomNav';
+import { DojoPanel } from './components/DojoPanel';
 import {
   FEATURES,
+  FEATURE_ORDER,
+  stageLabel,
   isFeatureUnlocked,
   loadUnlockAll,
   markAnnounced,
@@ -20,13 +23,10 @@ import {
 } from './game/features';
 import { boosterCost, type BoosterId } from './game/boosters';
 import type { HouseSkinId } from './game/houseSkins';
-import { describeRankMilestone, nextRankMilestone, rankMilestoneIcon } from './game/economy';
-import { TRAIT_INFO, describeAbility } from './game/combat';
-import { DECK_SIZE, DOGS, DOG_ORDER, DOG_TAG_INFO, DOG_TAG_ORDER, ENEMIES, getDogDef } from './game/config';
-import { DOJO, DOJO_ARENA, DOJO_RANKS, dojoRankForScore } from './game/dojo';
-import { BANNERS, bannerOfDay, pullCapsules, type BannerId, type PullResult } from './game/gacha';
+import { DOG_ORDER, DOG_TAG_INFO, DOG_TAG_ORDER, ENEMIES, getDogDef } from './game/config';
+import { DOJO, DOJO_ARENA } from './game/dojo';
+import { pullCapsules, type BannerId, type PullResult } from './game/gacha';
 import {
-  activeForm,
   activeForms,
   addLocalClanPoints,
   applyBattleReward,
@@ -63,12 +63,10 @@ import {
   donateToShrine,
   isAutoPilotUnlocked,
   nextPlayableStage,
-  kennelRank,
   payRankRewards,
   computeDojoReport,
   computeEventReward,
   createDefaultProgress,
-  dogStatMultiplier,
   moveDeckDog,
   renameDeckPreset,
   selectDeckPreset,
@@ -150,7 +148,7 @@ import {
 } from './game/season';
 import { arenaAttack, fetchDefenseLog, saveDefense, type AttackOutcome } from './lib/arena';
 
-import type { AttachmentId, DogForm, DogId, EnemyId, WorldNumber } from './game/types';
+import type { AttachmentId, DogForm, DogId, WorldNumber } from './game/types';
 import {
   SUBMIT_COOLDOWN_MS,
   bestDojoRun,
@@ -197,6 +195,13 @@ type Screen =
   | { name: 'prep'; target: BattleTarget }
   | { name: 'battle'; target: BattleTarget; boosters: BoosterId[] };
 
+/** Reiter der Hauptseite; Zwinger und Kapseln sind eigene Bildschirme. */
+type HubTab = Extract<NavTab, 'campaign' | 'modes' | 'more'>;
+
+/** Bereiche hinter den Reitern „Modi“ und „Mehr“; ein Reiter öffnet sich mit dem ersten freien Bereich. */
+const MODE_FEATURES: ReadonlyArray<FeatureId> = ['dojo', 'events', 'arena'];
+const MORE_FEATURES: ReadonlyArray<FeatureId> = ['leaderboard', 'clans', 'prestige'];
+
 /** Booster gibt es in Kampagnen-Stages und Event-Kämpfen; Dojo, Saison und Arena bleiben fair. */
 function targetAllowsBoosters(target: BattleTarget): boolean {
   return target.kind === 'stage' || target.kind === 'event';
@@ -222,17 +227,6 @@ function targetHome(target: BattleTarget): { screen: Screen; label: string } {
   if (target.kind === 'arena') return { screen: { name: 'arena' }, label: 'Zur Arena' };
   if (target.kind === 'season') return { screen: { name: 'season' }, label: 'Zur Saison' };
   return { screen: { name: 'map' }, label: 'Zur Karte' };
-}
-
-function formatDate(iso: string): string {
-  const date = new Date(iso);
-  return iso && !Number.isNaN(date.getTime())
-    ? date.toLocaleDateString('de-DE', {
-        day: '2-digit',
-        month: '2-digit',
-        year: '2-digit',
-      })
-    : '–';
 }
 
 /** Unterzeile der Prestige-Kachel: Wiedergeburt bereit, aktuelle Stufe oder die Freischalt-Bedingung. */
@@ -335,62 +329,6 @@ function MuteButton({ muted, onToggle }: { muted: boolean; onToggle: () => void 
   );
 }
 
-const ENEMY_ORDER: EnemyId[] = [
-  'wollmaus',
-  'strassenkater',
-  'ninjakater',
-  'cyberkater',
-  'samurailuchs',
-  'taube',
-  'laserdrohne',
-  'saugroboter',
-  'blechtonne',
-  'brieftraeger',
-  'oberkater',
-  'drspritze',
-  'imperator',
-  'alchemist',
-  'zeppelin',
-  'sphinxgott',
-  'crazed_dackel_boss',
-  'crazed_mops_boss',
-  'crazed_windhund_boss',
-  'sensenkater',
-];
-const ENEMY_NOTES: Record<EnemyId, string> = {
-  wollmaus: 'Schnell und schwach, kommt in Rudeln.',
-  strassenkater: 'Sehr schnell, schlägt pausenlos zu. Mops blockt, Windhund erledigt ihn.',
-  saugroboter: 'Nimmt ohne Krit nur 1 Schaden und schubst Hunde zurück. Krit oder Rückstoß helfen.',
-  brieftraeger: 'Wirft Briefe aus sicherer Entfernung. Schnell überrennen!',
-  taube: 'Schwebt über dem Boden und wirft Federn aus mittlerer Distanz. Pudel-Diva hilft.',
-  oberkater: 'Boss. Erscheint mit einer Druckwelle, sobald der Staubsauger unter 70 % fällt.',
-  drspritze: 'Boss. Schickt alle 9 Sekunden eine Druckwelle. Bernhardiner macht 3× Schaden.',
-  blechtonne: 'Schwer gepanzert mit dreifachen Roboter-HP. Nur Krit-Hunde kommen durch.',
-  ninjakater: 'Blitzschnell und weicht jedem 3. Treffer aus. Flächenangriffe und Katzen-Konter helfen.',
-  laserdrohne: 'Schießt aus großer Höhe und Distanz; getroffene Hunde werden oft langsamer.',
-  imperator: 'Endboss. Fern-Druckwelle trifft auch Fernkämpfer 150 hinter seiner Reichweite; ruft regelmäßig Ninja-Kater.',
-  cyberkater: 'Roboter-Katze: extrem schnell und mit Metallpanzer, ohne Krit nur 1 Schaden. Krit-Hunde und Katzen-Konter!',
-  samurailuchs: 'Klingen-Wirbel trifft alle Hunde in Reichweite und stößt sie zurück; selbst lässt er sich nie zurückstoßen. Fernkämpfer schicken.',
-  alchemist: 'Boss. Flaschen treffen alle Hunde in seiner großen Reichweite; Eis friert ein, Gift kostet 15 % der maximalen HP.',
-  zeppelin: 'Fliegender Boss mit der größten Reichweite. Bomben treffen alle Hunde darunter, bremsen sie und vergiften mit 15 % HP.',
-  sphinxgott: 'Finaler Boss. Fern-Druckwelle bis 150 hinter seiner Reichweite, Gift mit 15 % HP; bei 66 % und 33 % HP ruft er Verstärkung.',
-  crazed_dackel_boss: 'Wochenend-Boss. Rasend schnell, beißt pausenlos und weicht jedem 4. Treffer aus.',
-  crazed_mops_boss: 'Wochenend-Boss. Schubst ganze Hunde-Reihen mit Flächenangriffen zurück. Fernkämpfer helfen.',
-  crazed_windhund_boss: 'Wochenend-Boss. Rasend schnell, weicht jedem 3. Treffer aus. Flächenangriffe!',
-  sensenkater:
-    'Sudden Death. Erscheint, wenn ein Kampf länger als 3 Minuten dauert: unbesiegbar und tödlich. Vorher gewinnen!',
-  mumienkater:
-    'Alpha-Katze. Wickelt sich beim ersten Tod ein und steht nach 2,5 s mit 50 % HP wieder auf. Zweimal umhauen!',
-  krakenkatze: 'Alpha-Boss. Alle 4 s eine Dreifach-Kombo: Flächenschlag, der jeden Hund bremst und zurückschleudert.',
-  seraphkater:
-    'Fliegender Alpha-Boss. Heilt alle 5 s alle Katzen in 250 Umkreis um 10 % ihrer Max-HP. Zuerst ausschalten!',
-  omegaloewe:
-    'Gepanzerter Alpha-Boss: ohne Krit nur 1 Schaden. Laser-Druckwelle trifft bis 180 hinter seiner Reichweite.',
-  daemonenluchs: 'Alpha-Boss. Lässt sich nicht zurückschleudern, Gift kostet 20 % der maximalen HP pro Treffer.',
-  bastetomega:
-    'Finaler Alpha-Boss. Druckwellen, heilt sich bei jedem Knockback und ruft bei 75, 50 und 25 % HP die Wächter der Alpha-Welten.',
-};
-
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: 'map' });
   const [sound] = useState(() => new SoundManager());
@@ -448,6 +386,8 @@ export default function App() {
   const [unlockAll, setUnlockAll] = useState(loadUnlockAll);
   const [mapWorld, setMapWorld] = useState<WorldNumber>(() => currentStage(progressRef.current).world);
   const [mapStar, setMapStar] = useState<StarLevel>(1);
+  /** Welcher Reiter der Hauptseite offen ist; bleibt beim Zurückkehren aus Arena, Events und Saison erhalten. */
+  const [hubTab, setHubTab] = useState<HubTab>('campaign');
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>({
     state: 'idle',
   });
@@ -1241,6 +1181,67 @@ export default function App() {
         };
   const openRevenges = defenseLog ? defenseLog.entries.filter(isRevengeOpen).length : 0;
 
+  const spareCount = DOG_ORDER.reduce((sum, id) => sum + progress.spares[id], 0);
+  const dailyReady = canClaimDaily(progress, today);
+  const seasonRewardReady = pendingSeasons(progress, new Date()).length > 0;
+  const prestigeReady = canPrestige(progress) && unlocked('prestige');
+  const announcements = pendingAnnouncements(progress);
+  // Rudel-Knopf: online das Server-Rudel, sonst das lokale; Badge, wenn die Sonntags-Truhe bereitsteht.
+  const localClanView = !cloudUser && progress.localClan
+    ? localClanDetails(progress.localClan, progress.kennelName || 'Du', new Date(), simulateSunday, progress.prestigeLevel)
+    : null;
+  const clanView = cloudUser
+    ? cloudClan
+    : localClanView
+      ? {
+          clan: localClanView,
+          weekly: localClanView.weekly,
+          own: localClanView.ownWeekly,
+        }
+      : null;
+  const clanChestWeek = chestWeek(new Date(), simulateSunday);
+  const clanChestReady =
+    clanView !== null &&
+    clanChestWeek !== null &&
+    !isChestClaimed(progress, clanChestWeek) &&
+    chestTierFor(pointsForWeek(clanView.weekly, clanChestWeek)) > 0 &&
+    pointsForWeek(clanView.own, clanChestWeek) >= CLAN.minOwnPoints;
+  const cloudLabel = account
+    ? syncStatus.state === 'syncing'
+      ? '☁️ Synchronisiere …'
+      : syncStatus.state === 'error'
+        ? '☁️ ⚠ Sync-Fehler'
+        : `☁️ ${account.email}`
+    : '☁️ Account / Cloud-Save';
+
+  // ---------------------------------------------------------------- Untere Navigationsleiste
+  /** Hinweis „ab 1-5“ für einen Reiter, solange keiner seiner Bereiche frei ist; sonst undefined. */
+  const tabLock = (features: ReadonlyArray<FeatureId>): string | undefined => {
+    if (features.some((id) => unlocked(id))) return undefined;
+    const first = FEATURE_ORDER.find((id) => features.includes(id));
+    return first ? `ab ${stageLabel(FEATURES[first].stage)}` : undefined;
+  };
+  const navLocked: Partial<Record<NavTab, string>> = {
+    gacha: tabLock(['gacha']),
+    modes: tabLock(MODE_FEATURES),
+    more: tabLock(MORE_FEATURES),
+  };
+  const navBadges: Partial<Record<NavTab, boolean>> = {
+    gacha: spareCount > 0,
+    modes: (unlocked('arena') && openRevenges > 0) || (unlocked('dojo') && seasonRewardReady),
+    more: (unlocked('clans') && clanChestReady) || prestigeReady,
+  };
+  const selectNav = (tab: NavTab) => {
+    if (tab === 'kennel') setScreen({ name: 'upgrades' });
+    else if (tab === 'gacha') setScreen({ name: 'gacha' });
+    else {
+      setHubTab(tab);
+      setScreen({ name: 'map' });
+    }
+    window.scrollTo(0, 0);
+  };
+  const bottomNav = (active: NavTab) => <BottomNav active={active} badges={navBadges} locked={navLocked} onSelect={selectNav} />;
+
   if (screen.name === 'battle') {
     const target = screen.target;
     const home = targetHome(target);
@@ -1511,7 +1512,7 @@ export default function App() {
 
   if (screen.name === 'upgrades') {
     return (
-      <div className="min-h-screen bg-amber-50">
+      <div className="min-h-screen bg-amber-50 pb-24">
         {topBar('Zur Karte', backToMap)}
         {conflictDialog}
         <UpgradeScreen
@@ -1533,13 +1534,14 @@ export default function App() {
           onReset={() => commit(createDefaultProgress())}
           onBack={backToMap}
         />
+        {bottomNav('kennel')}
       </div>
     );
   }
 
   if (screen.name === 'gacha') {
     return (
-      <div className="min-h-screen bg-amber-50">
+      <div className="min-h-screen bg-amber-50 pb-24">
         {topBar('Zur Karte', backToMap)}
         {conflictDialog}
         <GachaScreen
@@ -1549,61 +1551,27 @@ export default function App() {
           onRedeem={handleRedeem}
           onBack={backToMap}
         />
+        {bottomNav('gacha')}
       </div>
     );
   }
 
-  const spareCount = DOG_ORDER.reduce((sum, id) => sum + progress.spares[id], 0);
-  // Der exklusive Stempelkarten-Hund zählt nicht zu den Hunden aus Stages und Kapseln.
-  const missingDogs = DOG_ORDER.filter((id) => DOGS[id].rarity !== 'exclusive' && DOGS[id].rarity !== 'crazed' && !progress.owned.includes(id)).length;
-  const dailyReady = canClaimDaily(progress, today);
-  const seasonRewardReady = pendingSeasons(progress, new Date()).length > 0;
-  const prestigeReady = canPrestige(progress) && unlocked('prestige');
-  const announcements = pendingAnnouncements(progress);
-  // Rudel-Knopf: online das Server-Rudel, sonst das lokale; Badge, wenn die Sonntags-Truhe bereitsteht.
-  const localClanView = !cloudUser && progress.localClan
-    ? localClanDetails(progress.localClan, progress.kennelName || 'Du', new Date(), simulateSunday, progress.prestigeLevel)
-    : null;
-  const clanView = cloudUser
-    ? cloudClan
-    : localClanView
-      ? {
-          clan: localClanView,
-          weekly: localClanView.weekly,
-          own: localClanView.ownWeekly,
-        }
-      : null;
-  const clanChestWeek = chestWeek(new Date(), simulateSunday);
-  const clanChestReady =
-    clanView !== null &&
-    clanChestWeek !== null &&
-    !isChestClaimed(progress, clanChestWeek) &&
-    chestTierFor(pointsForWeek(clanView.weekly, clanChestWeek)) > 0 &&
-    pointsForWeek(clanView.own, clanChestWeek) >= CLAN.minOwnPoints;
-  const cloudLabel = account
-    ? syncStatus.state === 'syncing'
-      ? '☁️ Synchronisiere …'
-      : syncStatus.state === 'error'
-        ? '☁️ ⚠ Sync-Fehler'
-        : `☁️ ${account.email}`
-    : '☁️ Account / Cloud-Save';
-  const dojoRank = dojoRankForScore(progress.dojoHighscore);
-  const dojoTraits = stageTraits(DOJO_ARENA);
-  const rank = kennelRank(progress);
-  const upcomingMilestone = nextRankMilestone(rank);
+  // Nächstes Freischalt-Ziel: alle Bereiche, die mit derselben nächsten Stage frei werden.
+  const upcomingFeatures = FEATURE_ORDER.filter((id) => !unlocked(id));
+  const goalStage = upcomingFeatures.length > 0 ? FEATURES[upcomingFeatures[0]].stage : null;
+  const goalFeatures = upcomingFeatures.filter((id) => FEATURES[id].stage === goalStage);
+  const continueStage = currentStage(progress);
+  const continueDone = progress.clearedStages.includes(continueStage.id);
+  const syncFailed = account !== null && syncStatus.state === 'error';
 
   return (
-    <main className="flex min-h-screen flex-col items-center gap-4 bg-amber-50 p-3 text-stone-900 sm:gap-5 sm:p-6 short:gap-3 short:p-3">
+    <main className="flex min-h-screen flex-col items-center gap-3 bg-amber-50 p-3 pb-28 text-stone-900 sm:gap-4 sm:p-6 sm:pb-28 short:gap-2 short:p-2 short:pb-24">
       {rankToastView}
       <LiveTicker online={isCloudConfigured} localEvents={ownTicker} />
-      <div className="-mb-3 flex w-full items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setAuthOpen(true)}
-          className="max-w-[60vw] truncate rounded-xl border-4 border-stone-900 bg-white px-3 py-1.5 text-sm font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none sm:max-w-xs"
-        >
-          {cloudLabel}
-        </button>
+      <header className="flex w-full max-w-6xl flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-black tracking-tight sm:text-4xl short:text-xl">
+          The Battle <span className="text-orange-500">Dogs</span>
+        </h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -1615,27 +1583,49 @@ export default function App() {
             }`}
           >
             🎁
-            {dailyReady && (
-              <span className="absolute -right-2 -top-2 grid h-5 w-5 place-items-center rounded-full border-2 border-stone-900 bg-red-500 text-[10px] font-black text-white">
-                !
-              </span>
-            )}
+            {dailyReady && <span className="absolute -right-1.5 -top-1.5 h-3.5 w-3.5 rounded-full border-2 border-stone-900 bg-red-500" aria-hidden />}
           </button>
-          <MuteButton muted={sound.muted} onToggle={toggleMute} />
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            aria-label="Einstellungen"
-            title="Einstellungen"
-            className="grid h-10 w-10 place-items-center rounded-xl border-4 border-stone-900 bg-white text-lg shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
+            aria-label={syncFailed ? 'Einstellungen: Sync-Fehler' : 'Einstellungen'}
+            title="Einstellungen, Account und Ton"
+            className="relative grid h-10 w-10 place-items-center rounded-xl border-4 border-stone-900 bg-white text-lg shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
           >
             ⚙️
+            {syncFailed && <span className="absolute -right-1.5 -top-1.5 h-3.5 w-3.5 rounded-full border-2 border-stone-900 bg-red-500" aria-hidden />}
           </button>
         </div>
-      </div>
+        <div className="flex w-full flex-wrap items-center gap-2">
+          <span className="rounded-xl border-4 border-stone-900 bg-yellow-300 px-3 py-0.5 text-base font-black tabular-nums shadow-[0_3px_0_0_#1c1917]">
+            ⭐ {progress.xp} XP
+          </span>
+          <span className="rounded-xl border-4 border-stone-900 bg-amber-300 px-3 py-0.5 text-base font-black tabular-nums shadow-[0_3px_0_0_#1c1917]">
+            🦴 {progress.bones}
+          </span>
+          {(progress.prestigeLevel > 0 || progress.alphaCrystals > 0) && (
+            <span className="flex items-center rounded-xl border-4 border-stone-900 bg-violet-300 px-3 py-0.5 text-base font-black tabular-nums shadow-[0_3px_0_0_#1c1917]">
+              <PrestigeBadge level={progress.prestigeLevel} />
+              💎 {progress.alphaCrystals}
+            </span>
+          )}
+        </div>
+      </header>
       {conflictDialog}
       {settingsOpen && (
-        <SettingsModal unlockAll={unlockAll} onUnlockAllChange={handleUnlockAll} onClose={() => setSettingsOpen(false)} />
+        <SettingsModal
+          accountLabel={cloudLabel}
+          accountWarning={syncFailed}
+          onOpenAccount={() => {
+            setSettingsOpen(false);
+            setAuthOpen(true);
+          }}
+          muted={sound.muted}
+          onToggleMute={toggleMute}
+          unlockAll={unlockAll}
+          onUnlockAllChange={handleUnlockAll}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
       {announcements.length > 0 && !conflict && (
         <UnlockBanner features={announcements} onDone={() => commit(markAnnounced(progressRef.current, announcements))} />
@@ -1702,433 +1692,200 @@ export default function App() {
           onClose={() => setLeaderboardOpen(false)}
         />
       )}
-      <div className="text-center">
-        <h1 className="text-4xl font-black tracking-tight sm:text-6xl short:text-3xl">
-          The Battle <span className="text-orange-500">Dogs</span>
-        </h1>
-        <p className="mt-2 text-base font-semibold text-stone-600 sm:text-lg short:mt-0 short:text-sm">
-          Verteidige die Hundehütte und zerlege den Riesen-Staubsauger.
-        </p>
-      </div>
+      {hubTab === 'campaign' && (
+        <>
+          <button
+            type="button"
+            onClick={() => setScreen({ name: 'prep', target: { kind: 'stage', stage: continueStage, star: 1 } })}
+            className="flex w-full max-w-6xl items-center gap-3 rounded-2xl border-4 border-stone-900 bg-gradient-to-r from-yellow-300 via-amber-300 to-orange-400 px-4 py-3 text-left shadow-[0_5px_0_0_#1c1917] transition hover:brightness-105 active:translate-y-1 active:shadow-none short:py-2"
+          >
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full border-4 border-stone-900 bg-white text-2xl short:h-10 short:w-10" aria-hidden>
+              ▶
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xs font-black uppercase tracking-wide text-stone-700">
+                {continueDone ? 'Nochmal spielen' : 'Weiter spielen'}
+              </span>
+              <span className="block truncate text-xl font-black leading-tight sm:text-2xl">
+                Stage {continueStage.world}-{continueStage.number} · {continueStage.name}
+              </span>
+            </span>
+          </button>
+          {goalStage && (
+            <p className="w-full max-w-6xl rounded-xl border-2 border-dashed border-stone-400 bg-white/70 px-3 py-1.5 text-sm font-bold text-stone-600">
+              🔒 Als Nächstes nach Stage {stageLabel(goalStage)}:{' '}
+              <span className="font-black text-stone-800">
+                {goalFeatures.map((id) => `${FEATURES[id].icon} ${FEATURES[id].name}`).join(' · ')}
+              </span>
+            </p>
+          )}
+          <WorldMap
+            progress={progress}
+            world={mapWorld}
+            onWorldChange={setMapWorld}
+            star={mapStar}
+            onStarChange={setMapStar}
+            onPrepare={(stage, star) => setScreen({ name: 'prep', target: { kind: 'stage', stage, star } })}
+          />
+        </>
+      )}
 
-      <div className="flex w-full max-w-6xl flex-col gap-3 short:gap-2">
-        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
-          <div className="rounded-xl border-4 border-stone-900 bg-yellow-300 px-4 py-1.5 text-lg font-black tabular-nums shadow-[0_4px_0_0_#1c1917] sm:text-xl">
-            ⭐ {progress.xp} XP
-          </div>
-          <div className="rounded-xl border-4 border-stone-900 bg-amber-300 px-4 py-1.5 text-lg font-black tabular-nums shadow-[0_4px_0_0_#1c1917] sm:text-xl">
-            🦴 {progress.bones}
-          </div>
-          {(progress.prestigeLevel > 0 || progress.alphaCrystals > 0) && (
-            <div className="flex items-center rounded-xl border-4 border-stone-900 bg-violet-300 px-4 py-1.5 text-lg font-black tabular-nums shadow-[0_4px_0_0_#1c1917] sm:text-xl">
-              <PrestigeBadge level={progress.prestigeLevel} />
-              💎 {progress.alphaCrystals}
-            </div>
-          )}
-        </div>
-
-        {/* Hauptnavigation: gleich große Kacheln, 2 Spalten im Hochformat, 4 auf breiten Bildschirmen. */}
-        <nav className="grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-4 short:grid-cols-4 short:gap-2">
-          <button
-            type="button"
-            onClick={() => setScreen({ name: 'upgrades' })}
-            className={`${MENU_TILE} bg-white text-stone-900`}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              🏠
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className={MENU_TILE_TITLE}>Zwinger &amp; Upgrades</span>
-              <span className={MENU_TILE_SUB}>Hunde, Labor, Schrein, Design</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setScreen({ name: 'upgrades', tab: 'rank' })}
-            title={upcomingMilestone ? describeRankMilestone(upcomingMilestone) : 'Alle Meilensteine erreicht'}
-            className={`${MENU_TILE} bg-sky-300 text-stone-900`}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              🏅
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className={`${MENU_TILE_TITLE} tabular-nums`}>Zwinger-Rang {rank}</span>
-              <span className={`${MENU_TILE_SUB} tabular-nums`}>
-                {upcomingMilestone
-                  ? `${rankMilestoneIcon(upcomingMilestone.kind)} bei Rang ${upcomingMilestone.rank} · noch ${upcomingMilestone.rank - rank}`
-                  : 'Alle Meilensteine erreicht'}
-              </span>
-            </span>
-          </button>
-          {unlocked('gacha') ? (
-          <button
-            type="button"
-            onClick={() => setScreen({ name: 'gacha' })}
-            className={`${MENU_TILE} bg-yellow-300 text-stone-900`}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              🎁
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className={MENU_TILE_TITLE}>Kapseln</span>
-              <span className={MENU_TILE_SUB}>
-                {spareCount > 0
-                  ? `${spareCount} Duplikate einlösbar`
-                  : `Fokus: ${BANNERS[bannerOfDay(new Date())].icon} ${BANNERS[bannerOfDay(new Date())].name}`}
-              </span>
-            </span>
-            {spareCount > 0 && <span className={MENU_TILE_ALERT}>!</span>}
-          </button>
-          ) : (
-            <LockedTile feature="gacha" />
-          )}
-          {unlocked('events') ? (
-          <button
-            type="button"
-            onClick={() => setScreen({ name: 'events' })}
-            className={`${MENU_TILE} text-white`}
-            style={{
-              backgroundColor: EVENT_INFO[WEEKDAY_EVENTS[eventDay]].color,
-            }}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              📅
-            </span>
-            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-              <span className={MENU_TILE_TITLE}>Event-Kalender</span>
-              <span className={MENU_TILE_SUB}>
-                Heute: {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].icon} {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].name}
-              </span>
-            </span>
-          </button>
-          ) : (
-            <LockedTile feature="events" />
-          )}
-          {unlocked('arena') ? (
-          <button
-            type="button"
-            onClick={() => setScreen({ name: 'arena' })}
-            aria-label={openRevenges > 0 ? `Zwinger-Arena, ${openRevenges} offene Rache` : 'Zwinger-Arena'}
-            className={`${MENU_TILE} bg-orange-400 text-white`}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              ⚔️
-            </span>
-            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-              <span className={MENU_TILE_TITLE}>Zwinger-Arena</span>
-              <span className={`${MENU_TILE_SUB} tabular-nums`}>
-                {openRevenges > 0 ? `💢 ${openRevenges}× Rache offen` : `🏆 ${progress.arenaRating} Arena-Punkte`}
-              </span>
-            </span>
-            {openRevenges > 0 && <span className={MENU_TILE_ALERT}>!</span>}
-          </button>
-          ) : (
-            <LockedTile feature="arena" />
-          )}
-          {unlocked('clans') ? (
-          <button
-            type="button"
-            onClick={() => setClanOpen(true)}
-            className={`${MENU_TILE} bg-emerald-500 text-white`}
-          >
-            {clanView ? (
-              <PawCrest color={clanView.clan.color} size="h-9 w-9 shrink-0 text-base" />
-            ) : (
+      {hubTab === 'modes' && (
+        <section className="flex w-full max-w-6xl flex-col gap-3">
+          <h2 className="text-2xl font-black">⚔️ Spielmodi</h2>
+          <div className="grid gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3">
+            {unlocked('events') ? (
+            <button
+              type="button"
+              onClick={() => setScreen({ name: 'events' })}
+              className={`${MENU_TILE} text-white`}
+              style={{
+                backgroundColor: EVENT_INFO[WEEKDAY_EVENTS[eventDay]].color,
+              }}
+            >
               <span className={MENU_TILE_ICON} aria-hidden>
-                🐾
+                📅
               </span>
+              <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+                <span className={MENU_TILE_TITLE}>Event-Kalender</span>
+                <span className={MENU_TILE_SUB}>
+                  Heute: {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].icon} {EVENT_INFO[WEEKDAY_EVENTS[eventDay]].name}
+                </span>
+              </span>
+            </button>
+            ) : (
+              <LockedTile feature="events" />
             )}
-            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-              <span className={MENU_TILE_TITLE}>Rudel-Clan</span>
-              <span className={`${MENU_TILE_SUB} tabular-nums`}>
-                {clanView
-                  ? `[${clanView.clan.tag}] · ${pointsForWeek(clanView.weekly, seasonId(new Date())).toLocaleString('de-DE')} Rudel-Punkte`
-                  : 'Beitreten oder gründen'}
+            {unlocked('arena') ? (
+            <button
+              type="button"
+              onClick={() => setScreen({ name: 'arena' })}
+              aria-label={openRevenges > 0 ? `Zwinger-Arena, ${openRevenges} offene Rache` : 'Zwinger-Arena'}
+              className={`${MENU_TILE} bg-orange-400 text-white`}
+            >
+              <span className={MENU_TILE_ICON} aria-hidden>
+                ⚔️
               </span>
-            </span>
-            {clanChestReady && <span className={MENU_TILE_ALERT}>!</span>}
-          </button>
-          ) : (
-            <LockedTile feature="clans" />
-          )}
-          {unlocked('dojo') ? (
-          <button
-            type="button"
-            onClick={() => setScreen({ name: 'season' })}
-            className={`${MENU_TILE} bg-fuchsia-500 text-white`}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              🏆
-            </span>
-            <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
-              <span className={MENU_TILE_TITLE}>Dojo-Saison</span>
-              <span className={MENU_TILE_SUB}>
-                {seasonId(new Date())} · Regel {seasonRule(new Date()).id}: {seasonRule(new Date()).name}
+              <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+                <span className={MENU_TILE_TITLE}>Zwinger-Arena</span>
+                <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                  {openRevenges > 0 ? `💢 ${openRevenges}× Rache offen` : `🏆 ${progress.arenaRating} Arena-Punkte`}
+                </span>
               </span>
-            </span>
-            {seasonRewardReady && <span className={MENU_TILE_ALERT}>!</span>}
-          </button>
-          ) : (
-            <LockedTile feature="dojo" />
-          )}
-          {unlocked('leaderboard') ? (
-          <button
-            type="button"
-            onClick={() => setLeaderboardOpen(true)}
-            className={`${MENU_TILE} bg-stone-800 text-white`}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              📊
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className={MENU_TILE_TITLE}>Bestenliste</span>
-              <span className={`${MENU_TILE_SUB} tabular-nums`}>
-                Dojo-Rekord {progress.dojoHighscore.toLocaleString('de-DE')}
+              {openRevenges > 0 && <span className={MENU_TILE_ALERT}>!</span>}
+            </button>
+            ) : (
+              <LockedTile feature="arena" />
+            )}
+            {unlocked('dojo') ? (
+            <button
+              type="button"
+              onClick={() => setScreen({ name: 'season' })}
+              className={`${MENU_TILE} bg-fuchsia-500 text-white`}
+            >
+              <span className={MENU_TILE_ICON} aria-hidden>
+                🏆
               </span>
-            </span>
-          </button>
-          ) : (
-            <LockedTile feature="leaderboard" />
+              <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+                <span className={MENU_TILE_TITLE}>Dojo-Saison</span>
+                <span className={MENU_TILE_SUB}>
+                  {seasonId(new Date())} · Regel {seasonRule(new Date()).id}: {seasonRule(new Date()).name}
+                </span>
+              </span>
+              {seasonRewardReady && <span className={MENU_TILE_ALERT}>!</span>}
+            </button>
+            ) : (
+              <LockedTile feature="dojo" />
+            )}
+          </div>
+          {unlocked('dojo') && (
+            <DojoPanel
+              progress={progress}
+              boneFactor={dojoBoneFactor(eventDay)}
+              showLeaderboard={unlocked('leaderboard')}
+              onPrepare={() => setScreen({ name: 'prep', target: { kind: 'dojo' } })}
+              onLeaderboard={() => setLeaderboardOpen(true)}
+            />
           )}
-          {unlocked('prestige') ? (
-          <button
-            type="button"
-            onClick={() => setPrestigeOpen(true)}
-            className={`${MENU_TILE} col-span-2 justify-center md:col-span-4 short:col-span-4 ${
-              prestigeReady
-                ? 'bg-gradient-to-r from-indigo-900 via-violet-700 to-fuchsia-600 text-white'
-                : 'bg-gradient-to-r from-stone-300 to-violet-200 text-stone-800'
-            }`}
-          >
-            <span className={MENU_TILE_ICON} aria-hidden>
-              🐺
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className={MENU_TILE_TITLE}>Alpha-Prestige</span>
-              <span className={`${MENU_TILE_SUB} tabular-nums`}>{prestigeMenuNote(progress)}</span>
-            </span>
-            {prestigeReady && <span className={MENU_TILE_ALERT}>!</span>}
-          </button>
-          ) : (
-            <LockedTile feature="prestige" className="col-span-2 justify-center md:col-span-4 short:col-span-4" />
-          )}
-        </nav>
-      </div>
-      {/* Kartenansicht */}
-      <WorldMap
-        progress={progress}
-        world={mapWorld}
-        onWorldChange={setMapWorld}
-        star={mapStar}
-        onStarChange={setMapStar}
-        onPrepare={(stage, star) => setScreen({ name: 'prep', target: { kind: 'stage', stage, star } })}
-      />
+        </section>
+      )}
 
-      {/* Hundeschul-Dojo: 3-Minuten-Endlosmodus */}
-      <section className="flex w-full max-w-6xl flex-col gap-3 overflow-hidden rounded-2xl border-4 border-stone-900 bg-white shadow-[0_5px_0_0_#1c1917] lg:flex-row lg:items-stretch">
-        <div
-          className="flex shrink-0 flex-col justify-end px-4 py-3 lg:w-56"
-          style={{
-            background: `linear-gradient(${DOJO_ARENA.theme.skyTop}, ${DOJO_ARENA.theme.skyBottom} 70%, ${DOJO_ARENA.theme.grass} 70%)`,
-          }}
-        >
-          <span className="w-fit rounded bg-stone-900 px-2 py-0.5 text-xs font-black text-white">Endlosmodus</span>
-          <h2 className="mt-1 text-2xl font-black leading-tight text-stone-900">🥋 Hundeschul-Dojo</h2>
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
-          <p className="text-sm font-semibold text-stone-600">
-            {DOJO.duration / 60} Minuten gegen den unzerstörbaren Meister-Kratzbaum. Jeder Schadenspunkt an Gegnern
-            und Kratzbaum zählt als Punkt. Alle {DOJO.waveInterval} Sekunden, oder sobald eine Welle besiegt ist,
-            kommt die nächste, jedes Mal {Math.round(DOJO.scalingPerWave * 100)} % stärker.
-          </p>
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[10px] font-black uppercase tracking-wide text-stone-500">Wellen-Rotation</span>
-            {dojoTraits.map((trait) => (
-              <span
-                key={trait}
-                className="rounded border border-stone-900 px-1.5 text-[10px] font-black uppercase text-stone-900"
-                style={{ backgroundColor: TRAIT_INFO[trait].color }}
-              >
-                {TRAIT_INFO[trait].label}
+      {hubTab === 'more' && (
+        <section className="flex w-full max-w-6xl flex-col gap-3">
+          <h2 className="text-2xl font-black">🏆 Mehr</h2>
+          <div className="grid gap-2 sm:grid-cols-2 sm:gap-3">
+            {unlocked('clans') ? (
+            <button
+              type="button"
+              onClick={() => setClanOpen(true)}
+              className={`${MENU_TILE} bg-emerald-500 text-white`}
+            >
+              {clanView ? (
+                <PawCrest color={clanView.clan.color} size="h-9 w-9 shrink-0 text-base" />
+              ) : (
+                <span className={MENU_TILE_ICON} aria-hidden>
+                  🐾
+                </span>
+              )}
+              <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+                <span className={MENU_TILE_TITLE}>Rudel-Clan</span>
+                <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                  {clanView
+                    ? `[${clanView.clan.tag}] · ${pointsForWeek(clanView.weekly, seasonId(new Date())).toLocaleString('de-DE')} Rudel-Punkte`
+                    : 'Beitreten oder gründen'}
+                </span>
               </span>
-            ))}
-            {stageEnemies(DOJO_ARENA).map((kind) => (
-              <span key={kind} title={ENEMIES[kind].name}>
-                <UnitIcon kind={kind} className="h-7 w-auto" />
-              </span>
-            ))}
-          </div>
-          <ul className="flex flex-wrap gap-1.5 text-xs font-bold">
-            {DOJO_RANKS.map((rank) => {
-              const reached = progress.dojoHighscore >= rank.minScore;
-              return (
-                <li
-                  key={rank.id}
-                  className={`rounded-lg border-2 px-2 py-0.5 tabular-nums ${
-                    reached ? 'border-stone-900 bg-fuchsia-200' : 'border-dashed border-stone-400 text-stone-500'
-                  }`}
-                >
-                  {reached ? '✓ ' : ''}
-                  {rank.name} · ab {rank.minScore.toLocaleString('de-DE')}
-                  {rank.milestoneBones > 0 && !progress.dojoRanks.includes(rank.id) && ` · 🦴 ${rank.milestoneBones}`}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-        <div className="flex shrink-0 flex-col items-center justify-center gap-2 p-3 lg:w-48">
-          <div className="text-center text-sm font-black tabular-nums">
-            Rekord: {progress.dojoHighscore.toLocaleString('de-DE')} Punkte
-            <div className="text-xs font-bold text-stone-600">{dojoRank.name}</div>
-          </div>
-          {unlocked('dojo') ? (
-            <BigButton onClick={() => setScreen({ name: 'prep', target: { kind: 'dojo' } })}>Dojo vorbereiten</BigButton>
-          ) : (
-            <BigButton disabled onClick={() => undefined}>
-              🔒 Dojo
-            </BigButton>
-          )}
-          {!unlocked('dojo') && <span className="text-center text-xs font-black text-stone-600">{unlockHint('dojo')}</span>}
-          {dojoBoneFactor(eventDay) > 1 && (
-            <span className="animate-pulse rounded-lg border-2 border-stone-900 bg-pink-400 px-2 py-0.5 text-xs font-black text-white">
-              🥋 Dojo-Boost: {dojoBoneFactor(eventDay)}× Knochen
-            </span>
-          )}
-          {unlocked('leaderboard') && (
+              {clanChestReady && <span className={MENU_TILE_ALERT}>!</span>}
+            </button>
+            ) : (
+              <LockedTile feature="clans" />
+            )}
+            {unlocked('leaderboard') ? (
             <button
               type="button"
               onClick={() => setLeaderboardOpen(true)}
-              className="w-full rounded-xl border-4 border-stone-900 bg-yellow-300 px-3 py-1.5 text-sm font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
+              className={`${MENU_TILE} bg-stone-800 text-white`}
             >
-              🏆 Globale Bestenliste
+              <span className={MENU_TILE_ICON} aria-hidden>
+                📊
+              </span>
+              <span className="min-w-0 leading-tight">
+                <span className={MENU_TILE_TITLE}>Bestenliste</span>
+                <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                  Dojo-Rekord {progress.dojoHighscore.toLocaleString('de-DE')}
+                </span>
+              </span>
             </button>
-          )}
-        </div>
-        {/* Eigene beste Durchgänge */}
-        <div className="flex min-w-0 flex-col gap-1 border-t-4 border-stone-900 p-3 lg:w-80 lg:border-l-4 lg:border-t-0">
-          <h3 className="text-sm font-black">📜 Deine besten Durchgänge</h3>
-          {progress.dojoRuns.length === 0 ? (
-            <p className="text-xs font-semibold text-stone-500">Noch kein Durchgang. Der Meister wartet.</p>
-          ) : (
-            <ol className="flex flex-col gap-1">
-              {progress.dojoRuns.map((run, index) => (
-                <li
-                  key={`${run.date}-${index}`}
-                  className={`flex items-center gap-2 rounded-lg px-1.5 py-0.5 text-xs font-bold ${
-                    index === 0 ? 'bg-yellow-200' : 'bg-stone-100'
-                  }`}
-                >
-                  <span className="w-4 text-center font-black">{index + 1}.</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-black tabular-nums">
-                      {run.score.toLocaleString('de-DE')} P
-                      <span className="font-bold text-stone-600">
-                        {run.wave > 0 && ` · Welle ${run.wave}`} · {formatDate(run.date)}
-                      </span>
-                    </span>
-                    <span className="block truncate text-[10px] text-stone-600">
-                      {DOJO_RANKS.find((rank) => rank.id === run.rank)?.name}
-                    </span>
-                  </span>
-                  <span className="flex shrink-0">
-                    {run.deck.map((id) => (
-                      <UnitIcon key={id} kind={id} className="h-5 w-auto" />
-                    ))}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-      </section>
-
-      <div className="grid w-full max-w-6xl gap-4 md:grid-cols-2">
-        <section className="rounded-2xl border-4 border-stone-900 bg-white p-4 shadow-[0_5px_0_0_#1c1917]">
-          <h2 className="text-lg font-black">
-            Dein Rudel{' '}
-            <span className="text-sm font-bold text-stone-600">
-              · Deck {progress.deck.length} / {DECK_SIZE}
-            </span>
-          </h2>
-          <p className="mb-2 text-xs font-semibold text-stone-600">
-            Nur Hunde im Deck kämpfen mit. Tippe auf den Knopf, um zu tauschen.
-            {missingDogs > 0 && ` ${missingDogs} weitere Hunde warten in Stages und Kapseln.`}
-          </p>
-          <ul className="flex flex-col gap-2">
-            {progress.owned.map((id) => {
-              const level = totalDogLevel(progress, id);
-              const plus = progress.plusLevels[id];
-              const factor = dogStatMultiplier(level);
-              const form = activeForm(progress, id);
-              const def = getDogDef(id, form);
-              const slot = progress.deck.indexOf(id);
-              const inDeck = slot >= 0;
-              const canToggle = inDeck ? progress.deck.length > 1 : progress.deck.length < DECK_SIZE;
-              return (
-                <li key={id} className={`flex items-center gap-3 ${inDeck ? '' : 'opacity-70'}`}>
-                  <UnitIcon kind={id} form={form} className="h-12 w-auto shrink-0" />
-                  <div className="min-w-0 flex-1 text-sm">
-                    <div className="font-black">
-                      {def.name} · Level {progress.upgrades.dogs[id]}
-                      {plus > 0 && ` +${plus}`} · 🦴 {def.cost}
-                    </div>
-                    <div className="font-semibold text-stone-600">
-                      {def.role}: {Math.round(def.maxHp * factor)} HP, {Math.round(def.damage * factor)}{' '}
-                      Schaden
-                    </div>
-                    {def.abilities.map((ability) => (
-                      <div key={ability.type} className="text-xs font-bold text-orange-700">
-                        ★ {describeAbility(ability)}
-                      </div>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!canToggle}
-                    onClick={() => handleToggleDeck(id)}
-                    className={`w-24 shrink-0 rounded-xl border-2 border-stone-900 px-2 py-1 text-xs font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none ${
-                      inDeck ? 'bg-lime-300 hover:bg-lime-200' : 'bg-stone-200 hover:bg-stone-100'
-                    } ${canToggle ? '' : 'cursor-not-allowed opacity-50'}`}
-                  >
-                    {inDeck ? `Slot ${slot + 1} ✓` : 'Auf der Bank'}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+            ) : (
+              <LockedTile feature="leaderboard" />
+            )}
+            {unlocked('prestige') ? (
+            <button
+              type="button"
+              onClick={() => setPrestigeOpen(true)}
+              className={`${MENU_TILE} justify-center sm:col-span-2 ${
+                prestigeReady
+                  ? 'bg-gradient-to-r from-indigo-900 via-violet-700 to-fuchsia-600 text-white'
+                  : 'bg-gradient-to-r from-stone-300 to-violet-200 text-stone-800'
+              }`}
+            >
+              <span className={MENU_TILE_ICON} aria-hidden>
+                🐺
+              </span>
+              <span className="min-w-0 leading-tight">
+                <span className={MENU_TILE_TITLE}>Alpha-Prestige</span>
+                <span className={`${MENU_TILE_SUB} tabular-nums`}>{prestigeMenuNote(progress)}</span>
+              </span>
+              {prestigeReady && <span className={MENU_TILE_ALERT}>!</span>}
+            </button>
+            ) : (
+              <LockedTile feature="prestige" className="justify-center sm:col-span-2" />
+            )}
+          </div>
         </section>
+      )}
 
-        <section className="rounded-2xl border-4 border-stone-900 bg-white p-4 shadow-[0_5px_0_0_#1c1917]">
-          <h2 className="mb-2 text-lg font-black">Die Gegner</h2>
-          <ul className="flex flex-col gap-2">
-            {ENEMY_ORDER.map((id) => (
-              <li key={id} className="flex items-center gap-3">
-                <UnitIcon kind={id} className="h-12 w-auto shrink-0" />
-                <div className="text-sm">
-                  <div className="flex flex-wrap items-center gap-1 font-black">
-                    {ENEMIES[id].name}
-                    {ENEMIES[id].traits.map((trait) => (
-                      <span
-                        key={trait}
-                        className="rounded border border-stone-900 px-1.5 text-[10px] font-black uppercase text-stone-900"
-                        style={{ backgroundColor: TRAIT_INFO[trait].color }}
-                      >
-                        {TRAIT_INFO[trait].label}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="font-semibold text-stone-600">{ENEMY_NOTES[id]}</div>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <p className="mt-3 text-sm font-semibold text-stone-600">
-            Leckerlis füllen sich von selbst. Mit dem Fressnapf (Taste Q) steigen Tempo und Lager. Der
-            Hütten-Aufsatz (Taste W) lädt sich auf und hilft dann gegen alle Gegner: Kanone, Hydrant, Katzenminze
-            oder Mörser, auswählbar vor jedem Kampf. Mit P pausierst du.
-          </p>
-        </section>
-      </div>
+      {bottomNav(hubTab)}
     </main>
   );
 }

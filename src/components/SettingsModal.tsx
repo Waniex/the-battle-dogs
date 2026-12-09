@@ -1,6 +1,13 @@
 import { useEffect } from 'react';
 
 interface SettingsModalProps {
+  /** Beschriftung des Account-Knopfs, z. B. „☁️ Account / Cloud-Save“ oder die E-Mail mit Sync-Status. */
+  accountLabel: string;
+  /** Rote Markierung, wenn der Cloud-Abgleich gescheitert ist. */
+  accountWarning: boolean;
+  onOpenAccount: () => void;
+  muted: boolean;
+  onToggleMute: () => void;
   /** Test-Modus: alle Menüs sofort entsperren (nur auf diesem Gerät). */
   unlockAll: boolean;
   onUnlockAllChange: (on: boolean) => void;
@@ -8,7 +15,16 @@ interface SettingsModalProps {
 }
 
 /** Einstellungen des Hauptmenüs. */
-export function SettingsModal({ unlockAll, onUnlockAllChange, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  accountLabel,
+  accountWarning,
+  onOpenAccount,
+  muted,
+  onToggleMute,
+  unlockAll,
+  onUnlockAllChange,
+  onClose,
+}: SettingsModalProps) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -41,6 +57,27 @@ export function SettingsModal({ unlockAll, onUnlockAllChange, onClose }: Setting
             className="grid h-9 w-9 place-items-center rounded-xl border-4 border-stone-900 bg-white text-lg font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
           >
             ✕
+          </button>
+        </div>
+        <div className="mt-3 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={onOpenAccount}
+            className={`w-full truncate rounded-xl border-4 border-stone-900 px-3 py-2 text-left text-sm font-black shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none ${
+              accountWarning ? 'bg-red-100 text-red-900' : 'bg-white hover:bg-stone-100'
+            }`}
+          >
+            {accountLabel}
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!muted}
+            onClick={onToggleMute}
+            className="flex w-full items-center justify-between rounded-xl border-4 border-stone-900 bg-white px-3 py-2 text-sm font-black shadow-[0_3px_0_0_#1c1917] transition hover:bg-stone-100 active:translate-y-0.5 active:shadow-none"
+          >
+            <span>{muted ? '🔇 Ton ist aus' : '🔊 Ton ist an'}</span>
+            <span className="text-xs text-stone-600">{muted ? 'Einschalten' : 'Ausschalten'}</span>
           </button>
         </div>
         <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl border-2 border-stone-900 bg-white p-3">

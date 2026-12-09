@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { TRAIT_INFO } from '../game/combat';
 import { DOGS, DOG_TAG_INFO, ENEMIES } from '../game/config';
 import {
@@ -99,9 +99,8 @@ interface WorldMapProps {
 }
 
 /**
- * Weltkarte: Kampagnen-Umschalter (Erde 1–6 / Alpha-Dimension 7–12), die sechs Welten der gewählten Kampagne
- * als Reiter, der Umschalter für die Sterne-Stufe, je Welt ein geschwungener Pfad mit 5 Stage-Knoten,
- * das Schatz-Regal mit Welt-Bonus und darunter die Details der gewählten Stage.
+ * Weltkarte: Kampagnen-Umschalter (erst ab Alpha-Prestige sichtbar), eine Blätter-Zeile für die Welten, je Welt ein
+ * geschwungener Pfad mit 5 Stage-Knoten und darunter die Details der gewählten Stage mit Sterne-Stufe und Welt-Bonus.
  */
 export function WorldMap({ progress, world, onWorldChange, star: requestedStar, onStarChange, onPrepare }: WorldMapProps) {
   const stages = worldStages(world);
@@ -150,7 +149,8 @@ export function WorldMap({ progress, world, onWorldChange, star: requestedStar, 
 
   return (
     <section className="flex w-full max-w-6xl flex-col gap-3">
-      {/* Kampagnen-Umschalter */}
+      {/* Kampagnen-Umschalter: erst ab Alpha-Prestige, davor gibt es nur die Erde. */}
+      {alphaOpen && (
       <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="Kampagne">
         <button
           type="button"
@@ -197,78 +197,10 @@ export function WorldMap({ progress, world, onWorldChange, star: requestedStar, 
           </span>
         </button>
       </div>
+      )}
 
-      {/* Welt-Reiter der gewählten Kampagne */}
-      <div className="grid grid-cols-3 gap-2 lg:grid-cols-6" role="tablist" aria-label="Welten">
-        {visibleWorlds.map((entry) => {
-          const open = isStageUnlocked(progress, worldStages(entry.id)[0].id);
-          const active = entry.id === world;
-          const tabStar: StarLevel = isStarUnlocked(progress, entry.id, star) ? star : 1;
-          const tabCleared = clearedAt(progress, tabStar);
-          const done = worldStages(entry.id).filter((stage) => tabCleared.includes(stage.id)).length;
-          return (
-            <button
-              key={entry.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => changeWorld(entry.id)}
-              className={`flex flex-col items-start rounded-2xl border-4 border-stone-900 px-3 py-2 text-left shadow-[0_4px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none ${
-                active ? '' : 'bg-white opacity-80 hover:opacity-100'
-              }`}
-              style={active ? { backgroundColor: entry.color } : undefined}
-            >
-              <span className="text-[10px] font-black uppercase tracking-wide text-stone-700">
-                Welt {entry.id} {open ? `· ${tabStar}★ ${done}/5` : '· 🔒'}
-              </span>
-              <span className="text-sm font-black leading-tight sm:text-base">{entry.name}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Sterne-Stufe */}
-      <div className="flex flex-col gap-2 rounded-2xl border-4 border-stone-900 bg-white px-3 py-2 shadow-[0_4px_0_0_#1c1917] sm:flex-row sm:items-center">
-        <span className="text-xs font-black uppercase tracking-wide text-stone-500">Sterne-Stufe</span>
-        <div className="flex gap-2" role="radiogroup" aria-label="Sterne-Stufe">
-          {STAR_LEVELS.map((level) => {
-            const open = isStarUnlocked(progress, world, level);
-            const active = level === star;
-            const done = worldStages(world).filter((stage) => clearedAt(progress, level).includes(stage.id)).length;
-            return (
-              <button
-                key={level}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                disabled={!open}
-                onClick={() => changeStar(level)}
-                title={
-                  open
-                    ? `${level}★: Gegner ${formatMultiplier(STAR_LEVEL_INFO[level].enemyMultiplier)} HP und Angriff`
-                    : `Erst alle 5 Stages dieser Welt auf ${level - 1}★ schaffen`
-                }
-                className={`flex min-w-[4.5rem] flex-col items-center rounded-xl border-4 border-stone-900 px-2 py-1 font-black transition ${
-                  active ? 'shadow-[0_3px_0_0_#1c1917]' : open ? 'bg-stone-100 hover:bg-stone-50' : 'cursor-not-allowed bg-stone-200 text-stone-400'
-                }`}
-                style={active ? { backgroundColor: STAR_LEVEL_INFO[level].color } : undefined}
-              >
-                <span className="text-base leading-tight">{open ? `${level}★` : `🔒 ${level}★`}</span>
-                <span className="text-[10px] uppercase tracking-wide text-stone-600">{open ? `${done}/5` : 'gesperrt'}</span>
-              </button>
-            );
-          })}
-        </div>
-        <p className="text-xs font-bold text-stone-600 sm:ml-2">
-          {star === 1
-            ? isStarUnlocked(progress, world, 2)
-              ? `2★ ist offen: Gegner ${formatMultiplier(STAR_LEVEL_INFO[2].enemyMultiplier)} stark, Erstsieg mit Extra-Knochen und Silber-/Gold-Marken.`
-              : 'Schaffe alle 5 Stages dieser Welt, um 2★ freizuschalten.'
-            : `Gegner haben ${formatMultiplier(STAR_LEVEL_INFO[star].enemyMultiplier)} HP und Angriff. Erstsieg: +${STAR_LEVEL_INFO[star].firstClearBones} 🦴 · ${formatTags(stageFirstClearTags({ world }, star))}${
-                star === 2 && !isStarUnlocked(progress, world, 3) ? ' · Alle 5 auf 2★ öffnen 3★.' : ''
-              }`}
-        </p>
-      </div>
+      {/* Welten der gewählten Kampagne zum Durchblättern */}
+      <WorldPager progress={progress} worlds={visibleWorlds} world={world} star={star} onChange={changeWorld} />
 
       {/* Karte mit Pfad */}
       <div className="overflow-hidden rounded-3xl border-4 border-stone-900 shadow-[0_5px_0_0_#1c1917]">
@@ -366,38 +298,119 @@ export function WorldMap({ progress, world, onWorldChange, star: requestedStar, 
           })}
         </div>
 
-        {/* Schatz-Regal und Welt-Bonus */}
-        <div className="flex flex-col gap-2 border-t-4 border-stone-900 bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-1.5">
-            <span className="mr-1 text-xs font-black uppercase tracking-wide text-stone-500">Schätze {found}/5</span>
-            {stages.map((stage) => {
-              const quality = progress.treasures[stage.id];
-              return (
-                <span
-                  key={stage.id}
-                  className="grid h-9 w-9 place-items-center rounded-full border-4 bg-amber-50 text-lg"
-                  style={{ borderColor: quality ? TREASURE_QUALITIES[quality].color : '#dee2e6' }}
-                  title={quality ? `${stage.treasure.name} (${TREASURE_QUALITIES[quality].name})` : `${stage.name}: noch nicht gefunden`}
-                >
-                  <span className={quality ? '' : 'opacity-25 grayscale'}>{stage.treasure.icon}</span>
-                </span>
-              );
-            })}
-          </div>
-          <div
-            className={`rounded-xl border-2 px-3 py-1 text-sm font-black ${
-              bonus > 0 ? 'border-stone-900 bg-lime-300' : 'border-dashed border-stone-400 text-stone-500'
-            }`}
-          >
-            {bonus > 0
-              ? `Welt-Bonus aktiv: ${describeWorldBonus(worldDef, bonus)}`
-              : `Alle 5 Schätze in Gold: ${describeWorldBonus(worldDef, 1)}`}
-          </div>
-        </div>
       </div>
 
-      <StageDetails progress={progress} stage={selected} star={star} onPrepare={onPrepare} />
+      <StageDetails
+        progress={progress}
+        stage={selected}
+        star={star}
+        onPrepare={onPrepare}
+        starPicker={
+          isStarUnlocked(progress, world, 2) ? (
+            <StarPicker progress={progress} world={world} star={star} onChange={changeStar} />
+          ) : null
+        }
+        worldBonus={
+          <span>
+            Schätze {found}/5 ·{' '}
+            {bonus > 0 ? `Welt-Bonus aktiv: ${describeWorldBonus(worldDef, bonus)}` : `Alle 5 in Gold: ${describeWorldBonus(worldDef, 1)}`}
+          </span>
+        }
+      />
     </section>
+  );
+}
+
+interface WorldPagerProps {
+  progress: Progress;
+  worlds: ReadonlyArray<(typeof WORLDS)[number]>;
+  world: WorldNumber;
+  star: StarLevel;
+  onChange: (world: WorldNumber) => void;
+}
+
+/** Eine Zeile „◀ Welt 1 · Vorstadt ▶“ statt sechs Welt-Kacheln. */
+function WorldPager({ progress, worlds, world, star, onChange }: WorldPagerProps) {
+  const index = Math.max(0, worlds.findIndex((entry) => entry.id === world));
+  const entry = worlds[index];
+  const open = isStageUnlocked(progress, worldStages(entry.id)[0].id);
+  const done = worldStages(entry.id).filter((stage) => clearedAt(progress, star).includes(stage.id)).length;
+  const arrow =
+    'grid h-11 w-11 shrink-0 place-items-center rounded-xl border-4 border-stone-900 bg-white text-lg font-black shadow-[0_3px_0_0_#1c1917] transition hover:bg-stone-100 active:translate-y-0.5 active:shadow-none disabled:cursor-not-allowed disabled:opacity-30';
+  return (
+    <div className="flex items-center gap-2">
+      <button type="button" className={arrow} disabled={index === 0} onClick={() => onChange(worlds[index - 1].id)} aria-label="Vorige Welt">
+        ◀
+      </button>
+      <div
+        className="flex min-w-0 flex-1 flex-col items-center rounded-2xl border-4 border-stone-900 px-3 py-1 text-center shadow-[0_4px_0_0_#1c1917]"
+        style={{ backgroundColor: entry.color }}
+      >
+        <span className="text-[10px] font-black uppercase tracking-wide text-stone-700">
+          Welt {entry.id} von {worlds[worlds.length - 1].id} {open ? `· ${star}★ ${done}/5` : '· 🔒'}
+        </span>
+        <span className="truncate text-base font-black leading-tight sm:text-lg">{entry.name}</span>
+      </div>
+      <button
+        type="button"
+        className={arrow}
+        disabled={index === worlds.length - 1}
+        onClick={() => onChange(worlds[index + 1].id)}
+        aria-label="Nächste Welt"
+      >
+        ▶
+      </button>
+    </div>
+  );
+}
+
+interface StarPickerProps {
+  progress: Progress;
+  world: WorldNumber;
+  star: StarLevel;
+  onChange: (star: StarLevel) => void;
+}
+
+/** Sterne-Stufe der Welt; erscheint erst, wenn 2★ offen ist. */
+function StarPicker({ progress, world, star, onChange }: StarPickerProps) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex gap-1.5" role="radiogroup" aria-label="Sterne-Stufe">
+        {STAR_LEVELS.map((level) => {
+          const open = isStarUnlocked(progress, world, level);
+          const active = level === star;
+          const done = worldStages(world).filter((stage) => clearedAt(progress, level).includes(stage.id)).length;
+          return (
+            <button
+              key={level}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              disabled={!open}
+              onClick={() => onChange(level)}
+              title={
+                open
+                  ? `${level}★: Gegner ${formatMultiplier(STAR_LEVEL_INFO[level].enemyMultiplier)} HP und Angriff`
+                  : `Erst alle 5 Stages dieser Welt auf ${level - 1}★ schaffen`
+              }
+              className={`flex flex-1 flex-col items-center rounded-xl border-4 border-stone-900 px-1 py-0.5 font-black transition ${
+                active ? 'shadow-[0_3px_0_0_#1c1917]' : open ? 'bg-stone-100 hover:bg-stone-50' : 'cursor-not-allowed bg-stone-200 text-stone-400'
+              }`}
+              style={active ? { backgroundColor: STAR_LEVEL_INFO[level].color } : undefined}
+            >
+              <span className="text-sm leading-tight">{open ? `${level}★` : `🔒 ${level}★`}</span>
+              <span className="text-[10px] uppercase tracking-wide text-stone-600">{open ? `${done}/5` : 'gesperrt'}</span>
+            </button>
+          );
+        })}
+      </div>
+      {star > 1 && (
+        <p className="text-[11px] font-bold text-stone-600">
+          Gegner {formatMultiplier(STAR_LEVEL_INFO[star].enemyMultiplier)} stark · Erstsieg +{STAR_LEVEL_INFO[star].firstClearBones} 🦴 ·{' '}
+          {formatTags(stageFirstClearTags({ world }, star))}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -406,9 +419,13 @@ interface StageDetailsProps {
   stage: StageDef;
   star: StarLevel;
   onPrepare: (stage: StageDef, star: StarLevel) => void;
+  /** Sterne-Stufe der Welt, sobald 2★ offen ist; sonst null. */
+  starPicker: ReactNode;
+  /** Schätze der Welt und Welt-Bonus. */
+  worldBonus: ReactNode;
 }
 
-function StageDetails({ progress, stage, star, onPrepare }: StageDetailsProps) {
+function StageDetails({ progress, stage, star, onPrepare, starPicker, worldBonus }: StageDetailsProps) {
   const unlocked = isStageUnlocked(progress, stage.id, star);
   const cleared = clearedAt(progress, star).includes(stage.id);
   const dogPrize = star === 1 && stage.unlocksDog && !progress.owned.includes(stage.unlocksDog) ? stage.unlocksDog : null;
@@ -513,6 +530,7 @@ function StageDetails({ progress, stage, star, onPrepare }: StageDetailsProps) {
         </div>
       </div>
       <div className="flex shrink-0 flex-col justify-center gap-2 border-t-4 border-stone-900 p-3 md:w-72 md:border-l-4 md:border-t-0">
+        {starPicker}
         <div className="text-sm font-bold text-stone-700">
           {cleared && '✅ Geschafft · '}
           {stageRewardText(progress, stage, star)}
@@ -538,6 +556,7 @@ function StageDetails({ progress, stage, star, onPrepare }: StageDetailsProps) {
             </span>
           </span>
         </div>
+        <div className="text-[11px] font-bold text-stone-500">{worldBonus}</div>
         {unlocked ? (
           <BigButton onClick={() => onPrepare(stage, star)}>{`Kampf vorbereiten · ${star}★`}</BigButton>
         ) : (
