@@ -56,12 +56,24 @@ export type EnemyId =
   | 'samurailuchs'
   | 'zeppelin'
   | 'sphinxgott'
+  /** Unbesiegbarer Eskalations-Gegner, der nach 3 Minuten Kampagnen-Kampf erscheint (Sudden Death). */
+  | 'sensenkater'
+  | AlphaEnemyId
   | CrazedBossId;
+
+/** Die sechs Endgame-Gegner der Alpha-Dimension (Welten 7 bis 12, v11). */
+export type AlphaEnemyId =
+  | 'mumienkater'
+  | 'krakenkatze'
+  | 'seraphkater'
+  | 'omegaloewe'
+  | 'daemonenluchs'
+  | 'bastetomega';
 
 /** Die Verrückten Rudel-Bosse der Wochenend-Events (gegnerische Version der Verrückten Hunde). */
 export type CrazedBossId = 'crazed_dackel_boss' | 'crazed_mops_boss' | 'crazed_windhund_boss';
 
-/** Normalform, Evolutionsform (ab Gesamtlevel 10) oder True Form (ab Gesamtlevel 20 plus Hundemarken). */
+/** Normalform, Evolutionsform (ab Gesamtlevel 10) oder True Form (ab Gesamtlevel 35 plus Hundemarken). */
 export type DogForm = 'normal' | 'evolved' | 'true';
 
 /** Hundemarken: Ressource für die True Form, von häufig (Bronze) bis selten (Regenbogen). */
@@ -100,14 +112,28 @@ export type Ability =
   | { type: 'KNOCKBACK'; chance: number; traits: Trait[] }
   /** Lässt sich weder zurückschleudern noch schubsen (Samurai-Luchs); nur der Tod wirft die Einheit um. */
   | { type: 'KNOCKBACK_IMMUNE' }
-  /** Immun gegen alle Statuseffekte: Verlangsamen, Einfrieren und Rückstoß durch Fähigkeiten oder Wellen. */
-  | { type: 'STATUS_IMMUNE' };
+  /** Immun gegen alle Statuseffekte: Verlangsamen, Einfrieren, Rückstoß und Gift. */
+  | { type: 'STATUS_IMMUNE' }
+  /** Fern-Druckwelle (Imperator-Kater, Sphinx-Gott): trifft zusätzlich alle Ziele bis so viele Welt-Einheiten hinter der Reichweite. */
+  | { type: 'OMNI_STRIKE'; reach: number }
+  /** Gift: Jeder Treffer zieht zusätzlich diesen Anteil (0 bis 1) der maximalen HP des Ziels ab. */
+  | { type: 'TOXIC'; share: number }
+  /** Jeder Treffer stößt das Ziel so viele Welt-Einheiten zurück. */
+  | { type: 'PUSHBACK'; distance: number }
+  /** Nimmt keinerlei Schaden und ignoriert alle Effekte (Schatten-Sensenmann-Kater). */
+  | { type: 'UNTOUCHABLE' }
+  /** Wickelt sich beim ersten Tod ein und steht nach `delay` Sekunden mit diesem Anteil (0 bis 1) der Max-HP wieder auf (Mumien-Kater). */
+  | { type: 'REVIVE'; delay: number; share: number }
+  /** Heilt alle `interval` Sekunden alle Verbündeten im Umkreis `radius` um diesen Anteil ihrer Max-HP (Seraph-Erzengel-Kater). */
+  | { type: 'HEAL_AURA'; interval: number; radius: number; share: number }
+  /** Heilt sich bei jedem erlittenen Knockback um diesen Anteil der eigenen Max-HP (Bastet-Omega). */
+  | { type: 'KNOCKBACK_HEAL'; share: number };
 
 /** Art eines Treffers, bestimmt Popup und Sound. */
 export type HitKind = 'normal' | 'strong' | 'crit' | 'blocked' | 'resisted';
 export type UnitKind = DogId | EnemyId;
-/** Welt 1 bis 6, Stage 1 bis 5 innerhalb der Welt, z. B. 'w2-4'. */
-export type WorldNumber = 1 | 2 | 3 | 4 | 5 | 6;
+/** Welt 1 bis 12 (7 bis 12 = Alpha-Dimension), Stage 1 bis 5 innerhalb der Welt, z. B. 'w2-4'. */
+export type WorldNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 export type StageId = `w${WorldNumber}-${1 | 2 | 3 | 4 | 5}`;
 
 /**
@@ -196,7 +222,8 @@ export interface EnemyDef extends UnitDef {
   bounty: number;
 }
 
-export type UnitState = 'walk' | 'attack' | 'knockback' | 'dead';
+/** 'reviving' = besiegt, aber eingewickelt: Die Einheit steht nach Ablauf von reviveTimer wieder auf. */
+export type UnitState = 'walk' | 'attack' | 'knockback' | 'reviving' | 'dead';
 
 export interface Unit {
   uid: number;
@@ -241,6 +268,12 @@ export interface Unit {
   elite: boolean;
   /** Anzahl bereits ausgelöster Phasen-Rufe (Index in def.phaseSummons). */
   phasesDone: number;
+  /** Restzeit bis zum Wiederaufstehen (nur im Zustand 'reviving'). */
+  reviveTimer: number;
+  /** true, sobald REVIVE verbraucht ist; jede Einheit steht höchstens einmal wieder auf. */
+  revived: boolean;
+  /** Sekunden bis zum nächsten Heil-Impuls (nur bei HEAL_AURA). */
+  healTimer: number;
 }
 
 export interface Base {
@@ -416,8 +449,12 @@ export interface HudSnapshot {
   dogsDeployed: number;
   /** Eigene Hunde, die gerade auf dem Feld kämpfen. */
   dogsOnField: number;
-  /** Höchstzahl eigener Hunde auf dem Feld (Stage-Regel MAX_DEPLOY_10); null = unbegrenzt. */
-  deployLimit: number | null;
+  /** Höchstzahl eigener Hunde auf dem Feld: allgemein 15, mit der Stage-Regel MAX_DEPLOY_10 nur 10. */
+  deployLimit: number;
+  /** Sekunden bis zum Auftritt des Sensenmann-Katers; null = kommt in diesem Kampf nicht (mehr). */
+  suddenDeathIn: number | null;
+  /** true, sobald der Sensenmann-Kater auf dem Feld ist. */
+  suddenDeath: boolean;
   enemiesDefeated: number;
   /** Gewählter Hütten-Aufsatz und sein Level. */
   towerId: AttachmentId;

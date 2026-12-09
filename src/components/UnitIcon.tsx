@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { DogRenderer, PREVIEW_SIZE, isDogKind } from '../engine/DogRenderer';
 import { SPRITE_HEIGHT, drawSprite } from '../game/sprites';
 import type { DogForm, UnitKind } from '../game/types';
 
@@ -9,9 +10,13 @@ interface UnitIconProps {
   className?: string;
 }
 
-const SIZE = { width: 96, height: 76 };
+/** Standbild-Zeitpunkt der Porträts: Ohren und Schwanz in natürlicher Haltung. */
+const PREVIEW_TIME = 0.4;
 
-/** Kleines Canvas-Porträt einer Einheit, gezeichnet mit denselben Sprites wie im Kampf. */
+/**
+ * Kleines Canvas-Porträt einer Einheit. Hunde kommen aus dem DogRenderer und sehen damit genau so aus
+ * wie im Kampf, Gegner aus denselben Sprites wie in der Schlacht.
+ */
 export function UnitIcon({ kind, form = 'normal', className }: UnitIconProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -19,18 +24,22 @@ export function UnitIcon({ kind, form = 'normal', className }: UnitIconProps) {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
+    const { width, height } = PREVIEW_SIZE;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = SIZE.width * dpr;
-    canvas.height = SIZE.height * dpr;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, SIZE.width, SIZE.height);
+    ctx.clearRect(0, 0, width, height);
+    if (isDogKind(kind)) {
+      DogRenderer.renderPreview(ctx, kind, form, PREVIEW_TIME);
+      return;
+    }
     ctx.save();
-    ctx.translate(SIZE.width / 2 - 4, SIZE.height - 6);
-    // Große Figuren werden verkleinert, damit sie ins Porträt passen; die Flügel der True Form brauchen etwas mehr Platz.
-    const room = form === 'true' ? 0.82 : 1;
-    const fit = Math.min(1, (SIZE.height - 12) / SPRITE_HEIGHT[kind]) * room;
+    ctx.translate(width / 2 - 4, height - 6);
+    // Große Gegner werden verkleinert, damit sie ins Porträt passen.
+    const fit = Math.min(1, (height - 12) / SPRITE_HEIGHT[kind]);
     ctx.scale(fit, fit);
-    drawSprite(ctx, kind, { time: 0.4, moving: false, evolved: form !== 'normal', trueForm: form === 'true' });
+    drawSprite(ctx, kind, { time: PREVIEW_TIME, moving: false });
     ctx.restore();
   }, [kind, form]);
 

@@ -1,5 +1,15 @@
 import { DOG_LEVEL_CAP } from './economy';
-import { DECK_SIZE, DOG_BASE_HP, DOGS, DOG_ORDER, EVOLUTION_LEVEL, TRUE_FORM_LEVEL, getDogDef } from './config';
+import { MAX_DOG_LEVEL_CAP } from './prestige';
+import {
+  DECK_SIZE,
+  DOG_BASE_HP,
+  DOGS,
+  DOG_ORDER,
+  EVOLUTION_LEVEL,
+  LEGACY_TRUE_FORM_LEVEL,
+  TRUE_FORM_LEVEL,
+  getDogDef,
+} from './config';
 import type { ArenaDef, StageTheme } from '../data/stages';
 import type { DogForm, DogId } from './types';
 
@@ -29,7 +39,7 @@ export const ARENA = {
   aiLevelBonus: 1,
   /** Pro so viele Wertungspunkte über 1000 bekommen KI-Teams ein Level mehr. */
   aiRatingPerLevel: 70,
-  /** Höchstes Gesamtlevel eines Hundes (gekaufte Level plus Bonus-Level, ab v8 bis 50). */
+  /** Höchstes Level der KI-Teams (Grund-Cap ohne Prestige). */
   maxDogLevel: DOG_LEVEL_CAP,
   winXp: 250,
   lossXp: 60,
@@ -54,6 +64,8 @@ export interface ArenaOpponent {
   ai: boolean;
   /** Rückkampf: ID des verlorenen Verteidigungs-Kampfs aus dem Log. */
   revengeOf?: string;
+  /** Prestige-Stufe des Gegners für das Abzeichen; fehlt bei KI-Teams und Rache-Kämpfen. */
+  prestige?: number;
 }
 
 /** Ergebnis eines Arena-Kampfs für den Siegbildschirm. */
@@ -108,12 +120,16 @@ export function revengeOpponent(entry: DefenseLogEntry): ArenaOpponent {
 
 function clampLevel(value: unknown): number {
   const number = typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : 1;
-  return Math.max(1, Math.min(ARENA.maxDogLevel, number));
+  // Prestige-Spieler können über Level 50 kommen (ab v10: 50 + 5 je Prestige-Stufe).
+  return Math.max(1, Math.min(MAX_DOG_LEVEL_CAP, number));
 }
 
-/** Form, die bei diesem Level tatsächlich wirken kann (schützt vor manipulierten Teams). */
+/**
+ * Form, die bei diesem Level tatsächlich wirken kann (schützt vor manipulierten Teams).
+ * True Forms aus der Zeit vor v9.5 gelten ab der alten Grenze, damit bestehende Teams gültig bleiben.
+ */
 function reachableForm(form: unknown, level: number): DogForm {
-  if (form === 'true' && level >= TRUE_FORM_LEVEL) return 'true';
+  if (form === 'true' && level >= LEGACY_TRUE_FORM_LEVEL) return 'true';
   if ((form === 'true' || form === 'evolved') && level >= EVOLUTION_LEVEL) return 'evolved';
   return 'normal';
 }

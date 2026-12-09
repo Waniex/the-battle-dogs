@@ -1,13 +1,16 @@
 import {
   ATTACHMENTS,
   BOSS,
+  BOSS_ESCORT,
   BOWL_LEVELS,
   BOWL_UPGRADE_COSTS,
   DOG_BASE_HP,
   DOG_ORDER,
   ELITE,
   ENEMIES,
+  MAX_PLAYER_UNITS,
   START_TREATS,
+  SUDDEN_DEATH,
   WORLD,
   bellStats,
   catnipStats,
@@ -20,21 +23,29 @@ import {
   CRIT_MULTIPLIER,
   STATUS,
   evadeEvery,
+  healAura,
   isKnockbackImmune,
   isStatusImmune,
+  isUntouchable,
   isWaveImmune,
+  knockbackHealShare,
+  omniReach,
+  pushbackDistance,
   resolveGuaranteedCrit,
   resolveHit,
   resolveWaveHit,
+  reviveAbility,
   rollStatusEffects,
+  toxicDamage,
   type HitResult,
 } from './combat';
-import { MAX_DEPLOY_LIMIT, stageBossTriggers, type BossTrigger, type StageModifier } from '../data/stages';
+import { MAX_DEPLOY_LIMIT, stageBossTriggers, stageEnemies, type BossTrigger, type StageModifier } from '../data/stages';
 import { ARENA, defenseLevel, type ArenaDefenseEntry } from './arena';
 import { DOJO, dojoRankForScore } from './dojo';
 import { dogStatMultiplier, type BattleSetup } from './progress';
 import { houseHpMultiplier, regenMultiplier, siloMultiplier, towerCoolingMultiplier } from './economy';
 import { SNIPER, type BoosterId } from './boosters';
+import { newGamePlusMultiplier } from './prestige';
 import type {
   Base,
   DogId,
@@ -62,6 +73,8 @@ function freshCooldowns(): Record<DogId, number> {
 
 const KNOCKBACK = { duration: 0.45, distance: 70, height: 38 } as const;
 const SHOVE = { duration: 0.26, distance: 30, height: 10 } as const;
+/** Flugbahn, wenn ein Treffer mit PUSHBACK einen Hund zurückstößt. */
+const PUSH = { duration: 0.32, height: 16 } as const;
 const DEATH_FADE = 0.35;
 const SPAWN_OFFSET = 30;
 
@@ -99,6 +112,20 @@ interface SpawnOptions {
 }
 
 /**
+ * New Game+: Auf Prestige-Stufe n bekommen alle Gegner und Bosse einer Kampagnen-Stage (1 + 0,2 · n)-fache
+ * HP und Angriff. Dojo, Arena und Events kommen nie mit gesetztem newGamePlus und bleiben unverändert.
+ */
+function withNewGamePlus(setup: BattleSetup): BattleSetup {
+  const level = setup.newGamePlus ?? 0;
+  if (setup.mode !== 'CAMPAIGN' || level <= 0) return setup;
+  const multiplier = newGamePlusMultiplier(level);
+  return {
+    ...setup,
+    stage: { ...setup.stage, enemyScale: setup.stage.enemyScale * multiplier, bossScale: setup.stage.bossScale * multiplier },
+  };
+}
+
+/**
  * Reine Spiellogik ohne DOM- oder React-Abhängigkeit.
  * Die UI ruft update(dt) im festen Zeitschritt auf, liest den Zustand
  * zum Zeichnen und schickt Spieler-Aktionen über deploy()/upgradeBowl().
@@ -132,6 +159,10 @@ export class GameEngine {
   boosters: BoosterId[] = [];
   /** Scharfschütze: Sekunden bis zum nächsten Schuss. */
   sniperTimer: number = SNIPER.interval;
+  /** Sudden Death: true, sobald der Sensenmann-Kater erschienen ist. */
+  suddenDeath = false;
+  /** Sudden Death: true, sobald die 30-Sekunden-Warnung lief. */
+  private suddenDeathWarned = false;
   /** Auto-Rudel-CPU: Sekunden bis zur nächsten Entscheidung. */
   private autoTimer = 0;
   /** Arena: Rest-Cooldown je Verteidiger (gleiche Reihenfolge wie das Verteidigungs-Team). */
@@ -152,7 +183,7 @@ export class GameEngine {
   readonly setup: BattleSetup;
 
   constructor(setup: BattleSetup) {
-    this.setup = setup;
+    this.setup = withNewGamePlus(setup);
     this.boosters = [...(setup.boosters ?? [])];
     this.reset();
   }
@@ -198,6 +229,8 @@ export class GameEngine {
     this.mortarShells = [];
     this.towerCharge = 0;
     this.bossSpawned = false;
+    this.suddenDeath = false;
+    this.suddenDeathWarned = false;
     // Im Dojo kommen Bosse per Welle, der Kratzbaum verliert nie HP.
     this.bossTriggers = this.mode === 'DOJO' ? [] : stageBossTriggers(stage);
     this.firedTriggers = 0;
@@ -205,6 +238,11 @@ export class GameEngine {
     this.events = [];
     this.spawnQueue = [];
     this.waveTimer = stage.firstWaveAt;
+    // Vorhut: schnelle Gegner rennen schon nach wenigen Sekunden los, unabhängig von den Wellen.
+    const vanguard = stage.vanguard;
+    vanguard?.kinds.forEach((kind, index) => {
+      this.enqueueSpawn({ at: vanguard.at[index], kind, scale: stage.enemyScale, elite: false });
+    });
     this.nextUid = 1;
     this.announcedRank = dojoRankForScore(0).id;
     this.lastTick = Number.POSITIVE_INFINITY;
@@ -267,8 +305,8 @@ export class GameEngine {
       return false;
     }
     const limit = this.deployLimit;
-    if (limit !== null && this.dogsOnField >= limit) {
-      this.denyWithHint(`Max. ${limit} Hunde auf dem Feld!`);
+    if (this.dogsOnField >= limit) {
+      this.denyWithHint(`Rudel voll (${limit}/${limit})!`);
       return false;
     }
     this.treats -= def.cost;
@@ -300,9 +338,20 @@ export class GameEngine {
     return this.hasModifier('NO_UBER') && isUberRarity(getDogDef(id, this.setup.forms[id]).rarity);
   }
 
-  /** Höchstzahl eigener Hunde auf dem Feld; null = unbegrenzt. */
-  get deployLimit(): number | null {
-    return this.hasModifier('MAX_DEPLOY_10') ? MAX_DEPLOY_LIMIT : null;
+  /** Höchstzahl eigener Hunde auf dem Feld: allgemein 15, mit der Stage-Regel MAX_DEPLOY_10 nur 10. */
+  get deployLimit(): number {
+    return this.hasModifier('MAX_DEPLOY_10') ? MAX_DEPLOY_LIMIT : MAX_PLAYER_UNITS;
+  }
+
+  /** Ob in diesem Kampf der Sensenmann-Kater nach 3 Minuten erscheint (Kampagnen-Stages und Events). */
+  get hasSuddenDeath(): boolean {
+    return this.mode === 'CAMPAIGN';
+  }
+
+  /** Sekunden bis zum Sensenmann; null, wenn er nicht (mehr) kommt. */
+  get suddenDeathIn(): number | null {
+    if (!this.hasSuddenDeath || this.suddenDeath) return null;
+    return Math.max(0, SUDDEN_DEATH.after - this.elapsed);
   }
 
   /** Lebende eigene Hunde auf dem Feld. */
@@ -437,7 +486,7 @@ export class GameEngine {
   private frontmostEnemy(): Unit | null {
     let front: Unit | null = null;
     for (const unit of this.units) {
-      if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead') continue;
+      if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead' || isUntouchable(unit.def)) continue;
       if (!front || unit.x < front.x) front = unit;
     }
     return front;
@@ -530,6 +579,8 @@ export class GameEngine {
       dogsDeployed: this.dogsDeployed,
       dogsOnField: this.dogsOnField,
       deployLimit: this.deployLimit,
+      suddenDeathIn: this.suddenDeathIn,
+      suddenDeath: this.suddenDeath,
       enemiesDefeated: this.enemiesDefeated,
       towerId: this.setup.attachment.id,
       towerLevel: this.setup.attachment.level,
@@ -573,6 +624,7 @@ export class GameEngine {
 
     if (this.mode === 'ARENA') this.updateArena(dt);
     else this.updateWaves(dt);
+    if (this.hasSuddenDeath) this.updateSuddenDeath();
     if (this.hasBooster('autoCpu')) this.updateAutoPilot(dt);
     if (this.hasBooster('sniper')) this.updateSniper(dt);
     this.updateShockwaves(dt);
@@ -615,10 +667,33 @@ export class GameEngine {
       })
       .sort((a, b) => getDogDef(b, this.setup.forms[b]).cost - getDogDef(a, this.setup.forms[a]).cost);
     for (const id of ready) {
-      const limit = this.deployLimit;
-      if (limit !== null && this.dogsOnField >= limit) break;
+      if (this.dogsOnField >= this.deployLimit) break;
       if (this.treats >= getDogDef(id, this.setup.forms[id]).cost) this.deploy(id);
     }
+  }
+
+  // ---------------------------------------------------------------- Eskalation
+
+  /**
+   * Sudden Death: 30 Sekunden vorher eine Warnung, nach 3 Minuten springt der unbesiegbare
+   * Schatten-Sensenmann-Kater aus der Gegner-Basis und beendet den Kampf.
+   */
+  private updateSuddenDeath(): void {
+    if (this.suddenDeath) return;
+    if (!this.suddenDeathWarned && this.elapsed >= SUDDEN_DEATH.warnAt) {
+      this.suddenDeathWarned = true;
+      const seconds = SUDDEN_DEATH.after - SUDDEN_DEATH.warnAt;
+      this.addEffect('banner', 0, 0, 2.6, `Noch ${seconds} Sekunden bis zum Sensenmann!`, '#b197fc');
+      this.events.push({ type: 'tick', secondsLeft: seconds });
+    }
+    if (this.elapsed < SUDDEN_DEATH.after) return;
+    this.suddenDeath = true;
+    const def = ENEMIES[SUDDEN_DEATH.kind];
+    const edge = this.enemyBase.x - WORLD.baseHalfWidth;
+    this.spawnUnit(def, this.clampToLane(edge), 1);
+    this.addEffect('ring', edge, -30, 0.8, '', '#7048e8', 0, 0, 220);
+    this.addEffect('banner', 0, 0, 3, `${def.name}: Die Zeit ist um!`, '#b197fc');
+    this.events.push({ type: 'boss' });
   }
 
   /** Scharfschütze auf dem Hüttendach: alle 8 Sekunden ein sicherer Krit auf den Gegner mit den meisten HP. */
@@ -627,7 +702,7 @@ export class GameEngine {
     if (this.sniperTimer > 0) return;
     let target: Unit | null = null;
     for (const unit of this.units) {
-      if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead') continue;
+      if (unit.side !== 'enemy' || unit.hp <= 0 || unit.state === 'dead' || isUntouchable(unit.def)) continue;
       if (!target || unit.hp > target.hp) target = unit;
     }
     // Ohne Ziel bleibt das Gewehr geladen und schießt, sobald ein Gegner auftaucht.
@@ -682,7 +757,9 @@ export class GameEngine {
         }
         const followUp: DamageFollowUp = wave.knockbackDistance > 0 ? 'force' : 'none';
         this.applyDamage(unit, resolveWaveHit(wave.damage, unit.def), wave.knockbackDistance, followUp);
-        if (wave.freezeSeconds > 0 && unit.hp > 0) this.freezeUnit(unit, wave.freezeSeconds * this.statusFactor(wave.side));
+        if (wave.freezeSeconds > 0 && unit.hp > 0) {
+          this.freezeUnit(unit, wave.freezeSeconds * this.statusFactor(wave.side) * this.statusResist(unit.side));
+        }
       }
     }
     // Wasserwellen löschen Boss-Druckwellen, sobald sich beide begegnen.
@@ -715,6 +792,28 @@ export class GameEngine {
   /** Krit-Faktor einer Seite; der Kosmische Sternenknochen verstärkt nur die Hunde. */
   private critMultiplier(side: Side): number {
     return side === 'dog' ? CRIT_MULTIPLIER * this.setup.bonuses.critDamage : CRIT_MULTIPLIER;
+  }
+
+  /** Zusätzliche Krit-Chance für Hunde mit CRIT (Quanten-Chip). */
+  private critBonus(side: Side): number {
+    return side === 'dog' ? this.setup.bonuses.critChance : 0;
+  }
+
+  /** Verkürzung von Einfrieren und Verlangsamen, die eine Seite erleidet (Poseidon-Halsband nur für Hunde). */
+  private statusResist(side: Side): number {
+    return side === 'dog' ? this.setup.bonuses.statusResist : 1;
+  }
+
+  /** Bewegungs- und Angriffstempo einer Seite (Himmelsflügel nur für Hunde). */
+  private tempoFactor(side: Side): number {
+    return side === 'dog' ? this.setup.bonuses.speed : 1;
+  }
+
+  /** Schadens-Faktor gegen Bosse und Katzen (Unterwelt-Knochen nur für Hunde). */
+  private slayerFactor(attacker: Unit, target: Unit): number {
+    if (attacker.side !== 'dog') return 1;
+    const traits = target.def.traits;
+    return traits.includes('BOSS') || traits.includes('FELINE') ? this.setup.bonuses.slayer : 1;
   }
 
   /** Friert eine Einheit ein (Bosse halb so lange) und bricht ihren laufenden Angriff ab. */
@@ -807,9 +906,41 @@ export class GameEngine {
       const scale = trigger.elite ? bossScale * ELITE.statScale : bossScale;
       this.spawnBoss(trigger.kind, scale, index * 40, trigger.elite === true);
     });
+    this.queueBossEscort();
     const names = due.map((trigger) => trigger.title ?? ENEMIES[trigger.kind].name);
-    const text = names.length === 1 ? `${names[0]} erscheint!` : `${names.join(' & ')} erscheinen!`;
+    const text = names.length === 1 ? `${names[0]} erscheint mit Eskorte!` : `${names.join(' & ')} erscheinen mit Eskorte!`;
     this.addEffect('banner', 0, 0, 2.6, text, '#ff6b6b');
+  }
+
+  /**
+   * Boss-Eskorte: Mit jedem Boss-Auftritt rückt eine Schutzwelle an, vorneweg schnelle Angreifer
+   * aus dem Gegner-Pool der Stage, dahinter gepanzerte Blocker.
+   */
+  private queueBossEscort(): void {
+    const pool = stageEnemies(this.setup.stage).filter((kind) => {
+      const def = ENEMIES[kind];
+      return !def.traits.includes('BOSS') && !isUntouchable(def);
+    });
+    const fast = [...pool].sort((a, b) => ENEMIES[b].speed - ENEMIES[a].speed)[0] ?? BOSS_ESCORT.fallbackFast;
+    const armored =
+      pool
+        .filter((kind) => ENEMIES[kind].traits.includes('ARMORED'))
+        .sort((a, b) => ENEMIES[b].maxHp - ENEMIES[a].maxHp)[0] ?? BOSS_ESCORT.fallbackArmored;
+    const kinds: EnemyId[] = [
+      ...Array.from({ length: BOSS_ESCORT.fast }, () => fast),
+      ...Array.from({ length: BOSS_ESCORT.armored }, () => armored),
+    ];
+    const scale = this.waveScale();
+    kinds.forEach((kind, index) => {
+      this.enqueueSpawn({ at: this.elapsed + 0.2 + index * BOSS_ESCORT.gap, kind, scale, elite: false });
+    });
+  }
+
+  /** Reiht einen Gegner zeitlich sortiert in die Spawn-Warteschlange ein. */
+  private enqueueSpawn(spawn: QueuedSpawn): void {
+    const index = this.spawnQueue.findIndex((queued) => queued.at > spawn.at);
+    if (index < 0) this.spawnQueue.push(spawn);
+    else this.spawnQueue.splice(index, 0, spawn);
   }
 
   /** Multiplikator für Gegner der aktuellen Welle (auch für gerufene Verstärkung). */
@@ -857,6 +988,67 @@ export class GameEngine {
     this.addEffect('banner', 0, 0, 2.4, `${unit.def.name}: Phase ${unit.phasesDone + 1}!`, '#91a7ff');
   }
 
+  /** Goldener Lichtimpuls (Seraph-Erzengel-Kater): heilt alle Verbündeten im Umkreis um einen Anteil ihrer Max-HP. */
+  private pulseHeal(healer: Unit, radius: number, share: number): void {
+    const centerY = -healer.y - (healer.def.hoverHeight ?? 0) - 40;
+    this.addEffect('ring', healer.x, centerY, 0.7, '', '#ffd43b', 0, 0, radius);
+    this.addEffect('sparkle', healer.x, centerY - 20, 0.6, '', '#fff3bf');
+    for (const ally of this.units) {
+      if (ally.side !== healer.side || ally.hp <= 0 || ally.state === 'dead' || ally.hp >= ally.maxHp) continue;
+      if (Math.abs(ally.x - healer.x) > radius) continue;
+      const amount = Math.min(ally.maxHp - ally.hp, Math.max(1, Math.round(ally.maxHp * share)));
+      ally.hp += amount;
+      const y = -ally.y - (ally.def.hoverHeight ?? 0) - 64;
+      this.addEffect('text', ally.x, y, 0.8, `+${amount}`, '#ffd43b', ally.x, 0, 13);
+    }
+  }
+
+  /** Knockback-Heilung (Bastet-Omega): Jeder erlittene Knockback bringt einen Teil der Max-HP zurück. */
+  private healOnKnockback(unit: Unit): void {
+    const share = knockbackHealShare(unit.def);
+    if (share <= 0 || unit.hp <= 0) return;
+    const amount = Math.min(unit.maxHp - unit.hp, Math.max(1, Math.round(unit.maxHp * share)));
+    if (amount <= 0) return;
+    unit.hp += amount;
+    const y = -unit.y - (unit.def.hoverHeight ?? 0) - 76;
+    this.addEffect('text', unit.x, y, 0.9, `+${amount} REGENERIERT`, '#ffd43b', unit.x, 0, 14);
+  }
+
+  /**
+   * Mumien-Kater: Beim ersten tödlichen Treffer wickelt sich die Einheit ein, statt zu sterben.
+   * Sie bleibt liegen, ist nicht angreifbar und steht nach `delay` Sekunden wieder auf. Liefert true, wenn das greift.
+   */
+  private wrapForRevive(unit: Unit): boolean {
+    const revive = reviveAbility(unit.def);
+    if (!revive || unit.revived) return false;
+    unit.revived = true;
+    unit.reviveTimer = Math.max(0.01, revive.delay);
+    unit.slowTimer = 0;
+    unit.freezeTimer = 0;
+    unit.weakenTimer = 0;
+    unit.weakenAmount = 0;
+    const y = -unit.y - (unit.def.hoverHeight ?? 0) - 70;
+    this.addEffect('text', unit.x, y, 1.1, 'EINGEWICKELT!', '#e9d8a6', unit.x, 0, 15);
+    return true;
+  }
+
+  /** Lässt eine eingewickelte Einheit mit ihrem REVIVE-Anteil der Max-HP wieder aufstehen. */
+  private reviveUnit(unit: Unit): void {
+    const share = reviveAbility(unit.def)?.share ?? 0.5;
+    unit.reviveTimer = 0;
+    unit.hp = Math.max(1, Math.round(unit.maxHp * share));
+    unit.state = 'walk';
+    unit.stateTime = 0;
+    unit.hitDone = false;
+    // Knockback-Schwellen passend zu den neuen HP, damit der nächste Abschnitt wieder zurückschleudert.
+    const segment = unit.maxHp / unit.def.knockbackCount;
+    unit.knockbacksTaken = Math.floor((unit.maxHp - unit.hp) / segment + 1e-9);
+    const y = -unit.y - (unit.def.hoverHeight ?? 0) - 40;
+    this.addEffect('ring', unit.x, y, 0.6, '', '#e9d8a6', 0, 0, 90);
+    this.addEffect('dust', unit.x, 0, 0.4, '', '#e9d8a6');
+    this.addEffect('text', unit.x, y - 34, 1, 'AUFERSTANDEN!', '#ffd43b', unit.x, 0, 15);
+  }
+
   private updateWaves(dt: number): void {
     this.waveTimer -= dt;
     // Dojo: Ist die Welle komplett besiegt, kommt die nächste sofort nach einer kurzen Pause.
@@ -877,12 +1069,12 @@ export class GameEngine {
       const scale = this.waveScale();
       const regular = stage.compose(this.wave);
       regular.forEach((kind, index) => {
-        this.spawnQueue.push({ at: this.elapsed + index * gap, kind, scale, elite: false });
+        this.enqueueSpawn({ at: this.elapsed + index * gap, kind, scale, elite: false });
       });
       // Elite-Gegner bilden den Schluss der Welle.
       (stage.composeElites?.(this.wave) ?? []).forEach((kind, index) => {
         const at = this.elapsed + (regular.length + index + 1) * gap;
-        this.spawnQueue.push({ at, kind, scale: scale * ELITE.statScale, elite: true });
+        this.enqueueSpawn({ at, kind, scale: scale * ELITE.statScale, elite: true });
       });
       this.events.push({ type: 'wave', wave: this.wave });
     }
@@ -936,6 +1128,9 @@ export class GameEngine {
       hitsTaken: 0,
       elite: options.elite === true,
       phasesDone: 0,
+      reviveTimer: 0,
+      revived: false,
+      healTimer: healAura(def)?.interval ?? 0,
     };
     this.units.push(unit);
     return unit;
@@ -971,6 +1166,16 @@ export class GameEngine {
       }
     }
 
+    // Heil-Aura (Seraph-Erzengel-Kater) nach denselben Regeln.
+    const aura = healAura(unit.def);
+    if (canAct && !frozen && aura && unit.hp > 0 && unit.state !== 'knockback' && unit.state !== 'dead') {
+      unit.healTimer -= dt;
+      if (unit.healTimer <= 0) {
+        unit.healTimer = aura.interval;
+        this.pulseHeal(unit, aura.radius, aura.share);
+      }
+    }
+
     switch (unit.state) {
       case 'knockback': {
         unit.stateTime += dt;
@@ -983,8 +1188,15 @@ export class GameEngine {
           unit.y = 0;
           unit.stateTime = 0;
           this.addEffect('dust', unit.x, 0, 0.3, '', '#d9c7a3');
-          unit.state = unit.hp <= 0 ? 'dead' : 'walk';
+          unit.state = unit.hp > 0 ? 'walk' : unit.reviveTimer > 0 ? 'reviving' : 'dead';
         }
+        break;
+      }
+      case 'reviving': {
+        if (!canAct) break;
+        unit.stateTime += dt;
+        unit.reviveTimer -= dt;
+        if (unit.reviveTimer <= 0) this.reviveUnit(unit);
         break;
       }
       case 'dead':
@@ -999,14 +1211,14 @@ export class GameEngine {
           break;
         }
         const forward = unit.side === 'dog' ? 1 : -1;
-        const tempo = unit.slowTimer > 0 ? STATUS.slowFactor : 1;
+        const tempo = (unit.slowTimer > 0 ? STATUS.slowFactor : 1) * this.tempoFactor(unit.side);
         unit.x += forward * unit.def.speed * tempo * dt;
         unit.x = this.clampToLane(unit.x);
         break;
       }
       case 'attack': {
         if (!canAct || frozen) break;
-        unit.stateTime += dt;
+        unit.stateTime += dt * this.tempoFactor(unit.side);
         if (!unit.hitDone && unit.stateTime >= unit.def.attackWindup) {
           unit.hitDone = true;
           this.performHit(unit);
@@ -1035,10 +1247,15 @@ export class GameEngine {
   }
 
   private opponentsInRange(unit: Unit): Unit[] {
+    return this.opponentsWithin(unit, unit.def.attackRange);
+  }
+
+  /** Alle angreifbaren Gegner der Einheit bis zu dieser Reichweite. */
+  private opponentsWithin(unit: Unit, range: number): Unit[] {
     const result: Unit[] = [];
     for (const other of this.units) {
       if (other.side === unit.side || !this.isTargetable(other)) continue;
-      if (Math.abs(other.x - unit.x) - other.def.radius <= unit.def.attackRange) {
+      if (Math.abs(other.x - unit.x) - other.def.radius <= range) {
         result.push(other);
       }
     }
@@ -1082,9 +1299,20 @@ export class GameEngine {
     if (attacker.def.areaAttack) {
       const ringColor = attacker.def.projectile === 'ice' ? '#a5d8ff' : attacker.def.projectile === 'water' ? '#74c0fc' : '#ffd43b';
       this.addEffect('ring', attacker.x + facing * attacker.def.attackRange * 0.5, -20, 0.35, '', ringColor, 0, 0, attacker.def.attackRange * 0.6 + 20);
-      if (targets.length > 0) launch(targets[0].x, -26 - (targets[0].def.hoverHeight ?? 0));
-      else if (baseHit) launch(baseEdge(), -50);
-      for (const target of targets) this.damageUnit(target, attacker);
+      // Fern-Druckwelle: trifft zusätzlich alle Ziele bis `reach` hinter der eigentlichen Reichweite.
+      const reach = omniReach(attacker.def);
+      const struck = reach > 0 ? this.opponentsWithin(attacker, attacker.def.attackRange + reach) : targets;
+      if (reach > 0) {
+        const farX = attacker.x + facing * (attacker.def.attackRange + reach * 0.5);
+        this.addEffect('ring', farX, -30, 0.45, '', '#91a7ff', 0, 0, reach * 0.7 + 30);
+      }
+      if (struck.length > 0) {
+        launch(struck[0].x, -26 - (struck[0].def.hoverHeight ?? 0));
+        if (attacker.def.splashRadius) this.addSplashEffect(attacker, struck[0].x, attacker.def.splashRadius);
+      } else if (baseHit) {
+        launch(baseEdge(), -50);
+      }
+      for (const target of struck) this.damageUnit(target, attacker);
       if (baseHit) this.damageBase(this.opposingBase(attacker.side), this.attackDamage(attacker));
       return;
     }
@@ -1142,19 +1370,52 @@ export class GameEngine {
     }
     this.applyDamage(
       target,
-      resolveHit(attacker.def, this.attackDamage(attacker), target.def, Math.random, this.critMultiplier(attacker.side)),
+      resolveHit(
+        attacker.def,
+        this.attackDamage(attacker) * this.slayerFactor(attacker, target),
+        target.def,
+        Math.random,
+        this.critMultiplier(attacker.side),
+        this.critBonus(attacker.side),
+      ),
       KNOCKBACK.distance * attacker.def.knockbackPower,
       attacker.def.shovesOnHit ? 'shove' : 'none',
       isMassiveCounter(attacker.def, target.def),
     );
     if (target.hp > 0) this.applyStatusEffects(target, attacker);
+    if (target.hp > 0) this.applyToxic(target, attacker);
+    if (target.hp > 0) this.applyPushback(target, attacker);
+  }
+
+  /** Gift: zieht zusätzlich einen Anteil der maximalen HP ab, egal wie hoch das Level des Hundes ist. */
+  private applyToxic(target: Unit, attacker: Unit): void {
+    const amount = toxicDamage(attacker.def, target.def, target.maxHp);
+    if (amount <= 0) return;
+    const y = -target.y - (target.def.hoverHeight ?? 0) - 70;
+    this.addEffect('text', target.x, y, 0.8, `GIFT −${amount}`, '#69db7c', target.x, 0, 14);
+    this.applyDamage(target, { amount, kind: 'normal' }, KNOCKBACK.distance, 'none');
+  }
+
+  /**
+   * Rückstoß pro Treffer: Gegner mit PUSHBACK und alle Elite-Katzen drängen getroffene Hunde
+   * Richtung Hundehütte zurück. Rückstoß- und Status-Immune bleiben stehen.
+   */
+  private applyPushback(target: Unit, attacker: Unit): void {
+    const eliteCat = attacker.side === 'enemy' && attacker.elite && attacker.def.traits.includes('FELINE');
+    const distance = Math.max(pushbackDistance(attacker.def), eliteCat ? ELITE.felinePushback : 0);
+    if (distance <= 0 || target.state === 'knockback' || target.state === 'dead') return;
+    if (isKnockbackImmune(target.def) || isStatusImmune(target.def) || target.def.traits.includes('BOSS')) return;
+    this.startKnockback(target, distance, PUSH.height, PUSH.duration);
+    const y = -target.y - (target.def.hoverHeight ?? 0) - 58;
+    this.addEffect('text', target.x, y, 0.6, 'WEGGESTOSSEN', '#ffa94d', target.x, 0, 12);
   }
 
   /** Würfelt Verlangsamen, Einfrieren und Rückstoß des Angreifers aus und wendet sie an. */
   private applyStatusEffects(target: Unit, attacker: Unit): void {
     const effects = rollStatusEffects(attacker.def, target.def, Math.random);
     if (effects.length === 0) return;
-    const duration = (target.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1) * this.statusFactor(attacker.side);
+    const resist = this.statusResist(target.side);
+    const duration = (target.def.traits.includes('BOSS') ? STATUS.bossDurationFactor : 1) * this.statusFactor(attacker.side) * resist;
     const popupY = -target.y - (target.def.hoverHeight ?? 0) - 58;
 
     for (const effect of effects) {
@@ -1163,7 +1424,7 @@ export class GameEngine {
         this.addEffect('text', target.x, popupY, 0.7, 'LANGSAM', '#74c0fc', target.x, 0, 13);
       } else if (effect === 'freeze') {
         // freezeUnit halbiert die Dauer bei Bossen selbst, deshalb hier nur der Sternenknochen-Bonus.
-        this.freezeUnit(target, STATUS.freezeSeconds * this.statusFactor(attacker.side));
+        this.freezeUnit(target, STATUS.freezeSeconds * this.statusFactor(attacker.side) * resist);
         this.addEffect('text', target.x, popupY, 0.7, 'FROST!', '#a5d8ff', target.x, 0, 15);
       } else if (target.state !== 'knockback') {
         this.startKnockback(target, KNOCKBACK.distance, KNOCKBACK.height, KNOCKBACK.duration);
@@ -1222,6 +1483,13 @@ export class GameEngine {
     followUp: DamageFollowUp,
     massive = false,
   ): void {
+    if (isUntouchable(target.def)) {
+      // Der Sensenmann-Kater nimmt keinen Schaden; nur ein kurzer Hinweis, nicht bei jedem Treffer neu.
+      if (!this.effects.some((effect) => effect.kind === 'text' && effect.text === 'UNBESIEGBAR' && effect.x === target.x)) {
+        this.addEffect('text', target.x, -target.y - 80, 0.5, 'UNBESIEGBAR', '#b197fc', target.x, 0, 13);
+      }
+      return;
+    }
     const amount = hit.amount;
     // Punkte zählen 1:1 den tatsächlich abgezogenen HP, Überschaden beim letzten Treffer nicht.
     if (target.side === 'enemy') this.score += Math.min(amount, target.hp);
@@ -1234,6 +1502,7 @@ export class GameEngine {
 
     if (target.hp <= 0) {
       this.startKnockback(target, KNOCKBACK.distance, KNOCKBACK.height, KNOCKBACK.duration);
+      if (this.wrapForRevive(target)) return;
       this.events.push({ type: 'death', side: target.side });
       if (target.side === 'enemy') {
         const bounty = this.bountyFor(target);
@@ -1262,6 +1531,7 @@ export class GameEngine {
       target.knockbacksTaken = Math.max(target.knockbacksTaken, crossed);
       this.startKnockback(target, knockbackDistance, KNOCKBACK.height, KNOCKBACK.duration);
       this.events.push({ type: 'knockback' });
+      this.healOnKnockback(target);
     } else if (followUp === 'shove') {
       this.startKnockback(target, SHOVE.distance, SHOVE.height, SHOVE.duration);
     }

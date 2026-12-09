@@ -1,5 +1,6 @@
 import { ARENA, sanitizeDefense, type ArenaDefenseEntry, type ArenaOpponent, type DefenseLogEntry } from '../game/arena';
-import { supabase } from './supabaseClient';
+import { sanitizePrestigeLevel } from '../game/prestige';
+import { PRESTIGE_COLUMN, prestigeRow, supabase, withPrestigeFallback } from './supabaseClient';
 
 /**
  * Zwinger-Arena in Supabase: Tabelle arena_defenses (supabase/arena_season.sql) sowie Kampflog arena_battles
@@ -19,12 +20,25 @@ interface Row {
   trainer_name: string;
   arena_rating: number;
   defense_deck: unknown;
+  /** Fehlt, solange prestige_v10.sql auf dem Server noch nicht lief. */
+  prestige_level?: number;
+}
+
+function withPrestigeColumn(columns: string, withPrestige: boolean): string {
+  return withPrestige ? `${columns}, ${PRESTIGE_COLUMN}` : columns;
 }
 
 function toOpponent(row: Row): ArenaOpponent | null {
   const defense = sanitizeDefense(row.defense_deck);
   if (!defense) return null;
-  return { id: row.user_id, name: row.trainer_name, rating: row.arena_rating, defense, ai: false };
+  return {
+    id: row.user_id,
+    name: row.trainer_name,
+    rating: row.arena_rating,
+    defense,
+    ai: false,
+    prestige: sanitizePrestigeLevel(row.prestige_level),
+  };
 }
 
 /** Eigenes Team in der Datenbank: Wertung und ob es existiert. */
@@ -42,15 +56,21 @@ export async function fetchOwnDefense(userId: string): Promise<{ rating: number 
  * Speichert das eigene Verteidigungs-Team (legt es beim ersten Mal an). Die Wertung setzt der Server:
  * 1000 für neue Teams, danach bleibt sie unverändert. Liefert die aktuelle Wertung.
  */
-export async function saveDefense(userId: string, trainerName: string, defense: ReadonlyArray<ArenaDefenseEntry>): Promise<number> {
-  const { data, error } = await requireClient()
-    .from(TABLE)
-    .upsert(
-      { user_id: userId, trainer_name: trainerName, defense_deck: defense.map((entry) => ({ ...entry })) },
-      { onConflict: 'user_id' },
-    )
-    .select('arena_rating')
-    .single();
+export async function saveDefense(
+  userId: string,
+  trainerName: string,
+  defense: ReadonlyArray<ArenaDefenseEntry>,
+  prestige: number,
+): Promise<number> {
+  const client = requireClient();
+  const row = { user_id: userId, trainer_name: trainerName, defense_deck: defense.map((entry) => ({ ...entry })) };
+  const { data, error } = await withPrestigeFallback((withPrestige) =>
+    client
+      .from(TABLE)
+      .upsert(prestigeRow(row, withPrestige, sanitizePrestigeLevel(prestige)), { onConflict: 'user_id' })
+      .select('arena_rating')
+      .single(),
+  );
   if (error) throw error;
   return (data as { arena_rating: number }).arena_rating;
 }
@@ -61,29 +81,24 @@ export async function saveDefense(userId: string, trainerName: string, defense: 
  */
 export async function fetchOpponents(userId: string | null, rating: number, count: number = ARENA.opponentCount): Promise<ArenaOpponent[]> {
   const client = requireClient();
-  const columns = 'user_id, trainer_name, arena_rating, defense_deck';
-  let above = client
-    .from(TABLE)
-    .select(columns)
-    .gte('arena_rating', rating)
-    .lte('arena_rating', rating + ARENA.searchWindow)
-    .order('arena_rating', { ascending: true })
-    .limit(8);
-  let below = client
-    .from(TABLE)
-    .select(columns)
-    .lt('arena_rating', rating)
-    .gte('arena_rating', rating - ARENA.searchWindow)
-    .order('arena_rating', { ascending: false })
-    .limit(8);
-  if (userId) {
-    above = above.neq('user_id', userId);
-    below = below.neq('user_id', userId);
-  }
-  const [upper, lower] = await Promise.all([above, below]);
+  const search = (columns: string, upward: boolean) => {
+    const query = client.from(TABLE).select(columns);
+    const ranged = upward
+      ? query.gte('arena_rating', rating).lte('arena_rating', rating + ARENA.searchWindow)
+      : query.lt('arena_rating', rating).gte('arena_rating', rating - ARENA.searchWindow);
+    const ordered = ranged.order('arena_rating', { ascending: upward }).limit(8);
+    return userId ? ordered.neq('user_id', userId) : ordered;
+  };
+  const [upper, lower] = await Promise.all(
+    [true, false].map((upward) =>
+      withPrestigeFallback((withPrestige) =>
+        search(withPrestigeColumn('user_id, trainer_name, arena_rating, defense_deck', withPrestige), upward),
+      ),
+    ),
+  );
   if (upper.error) throw upper.error;
   if (lower.error) throw lower.error;
-  const pool = [...((upper.data ?? []) as Row[]), ...((lower.data ?? []) as Row[])]
+  const pool = [...((upper.data ?? []) as unknown as Row[]), ...((lower.data ?? []) as unknown as Row[])]
     .map(toOpponent)
     .filter((opponent): opponent is ArenaOpponent => opponent !== null);
   // Fisher-Yates: jede Suche bietet eine andere Auswahl an.
@@ -189,22 +204,28 @@ export interface ArenaLadderEntry {
   rank: number;
   name: string;
   rating: number;
+  /** Prestige-Stufe für das Abzeichen, 0 = keins. */
+  prestige: number;
   own: boolean;
 }
 
 /** Top 20 der Arena nach Wertung. */
 export async function fetchArenaLadder(userId: string | null): Promise<ArenaLadderEntry[]> {
-  const { data, error } = await requireClient()
-    .from(TABLE)
-    .select('user_id, trainer_name, arena_rating')
-    .order('arena_rating', { ascending: false })
-    .order('updated_at', { ascending: true })
-    .limit(20);
+  const client = requireClient();
+  const { data, error } = await withPrestigeFallback((withPrestige) =>
+    client
+      .from(TABLE)
+      .select(withPrestigeColumn('user_id, trainer_name, arena_rating', withPrestige))
+      .order('arena_rating', { ascending: false })
+      .order('updated_at', { ascending: true })
+      .limit(20),
+  );
   if (error) throw error;
-  return ((data ?? []) as Array<Pick<Row, 'user_id' | 'trainer_name' | 'arena_rating'>>).map((row, index) => ({
+  return ((data ?? []) as unknown as Array<Pick<Row, 'user_id' | 'trainer_name' | 'arena_rating' | 'prestige_level'>>).map((row, index) => ({
     rank: index + 1,
     name: row.trainer_name,
     rating: row.arena_rating,
+    prestige: sanitizePrestigeLevel(row.prestige_level),
     own: row.user_id === userId,
   }));
 }

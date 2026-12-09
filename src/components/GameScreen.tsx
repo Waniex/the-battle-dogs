@@ -46,6 +46,8 @@ interface GameScreenProps {
   boosters?: ReadonlyArray<BoosterId>;
   /** Design der eigenen Hütte. */
   houseSkin?: HouseSkinId;
+  /** Kampagnen-Stage: Prestige-Stufe des Spielers für die New-Game+-Gegnerverstärkung. */
+  newGamePlus?: number;
   /**
    * Kampagne: wird genau einmal pro Kampf aufgerufen und liefert die gutgeschriebene Belohnung.
    * boosters sind die in diesem Durchgang aktiven Booster (z. B. für das Schatz-Radar).
@@ -75,6 +77,7 @@ export function GameScreen({
   arenaDefense,
   boosters,
   houseSkin,
+  newGamePlus,
   onBattleEnd,
   onDojoEnd,
   onArenaEnd,
@@ -84,7 +87,7 @@ export function GameScreen({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Upgrades, Deck, Boni und Aufsatz gelten für den ganzen Kampf, deshalb wird die Engine nur einmal gebaut.
   const [engine] = useState(
-    () => new GameEngine({ mode, stage, upgrades, deck, forms, bonuses, attachment, arenaDefense, boosters, houseSkin }),
+    () => new GameEngine({ mode, stage, upgrades, deck, forms, bonuses, attachment, arenaDefense, boosters, houseSkin, newGamePlus }),
   );
   const [hud, setHud] = useState<HudSnapshot>(() => engine.getHudSnapshot());
   const [muted, setMuted] = useState(sound.muted);
@@ -229,16 +232,16 @@ export function GameScreen({
             🦴 {hud.treats} <span className="text-sm font-bold text-stone-500 short:text-xs">/ {hud.maxTreats}</span>
           </div>
           <div className="text-xs font-semibold text-stone-600 short:text-[10px]">+{hud.regenPerSecond} pro Sekunde</div>
-          {hud.deployLimit !== null && (
-            <div
-              className={`mt-0.5 rounded-md px-1.5 text-xs font-black tabular-nums ${
-                hud.dogsOnField >= hud.deployLimit ? 'bg-red-600 text-white' : 'bg-stone-900 text-white'
-              }`}
-              title="Stage-Regel: höchstens so viele eigene Hunde gleichzeitig auf dem Feld"
-            >
-              🐕 {hud.dogsOnField} / {hud.deployLimit} auf dem Feld
-            </div>
-          )}
+          <div
+            className={`mt-0.5 rounded-md px-1.5 text-xs font-black tabular-nums short:text-[10px] ${
+              hud.dogsOnField >= hud.deployLimit ? 'animate-pulse bg-red-600 text-white' : 'bg-stone-900 text-white'
+            }`}
+            title="Höchstens so viele eigene Hunde gleichzeitig auf dem Feld"
+          >
+            {hud.dogsOnField >= hud.deployLimit
+              ? `Rudel voll (${hud.dogsOnField}/${hud.deployLimit})`
+              : `🐕 ${hud.dogsOnField} / ${hud.deployLimit} auf dem Feld`}
+          </div>
           {hud.boosters.length > 0 && <BoosterBadges boosters={hud.boosters} sniperCharge={hud.sniperCharge} />}
         </div>
 
@@ -289,6 +292,7 @@ export function GameScreen({
               <div className="text-xs font-semibold tabular-nums text-stone-600">
                 nächste in {Math.ceil(hud.nextWaveIn)} s
               </div>
+              <SuddenDeathLine secondsLeft={hud.suddenDeathIn} active={hud.suddenDeath} />
             </>
           )}
         </div>
@@ -490,6 +494,27 @@ export function GameScreen({
       <p className="hidden text-center text-xs font-bold text-stone-500 max-sm:portrait:block">
         📱↻ Dreh dein Handy quer, dann wird das Spielfeld deutlich größer.
       </p>
+    </div>
+  );
+}
+
+/** Ab dieser Restzeit zeigt die Wellen-Anzeige den Countdown bis zum Sensenmann-Kater. */
+const SUDDEN_DEATH_WARNING = 60;
+
+/** Countdown bis zum Sensenmann-Kater; ist er da, eine pulsierende Warnung. */
+function SuddenDeathLine({ secondsLeft, active }: { secondsLeft: number | null; active: boolean }) {
+  if (active) {
+    return (
+      <div className="mt-0.5 animate-pulse rounded bg-violet-900 px-1.5 text-xs font-black text-white">💀 Sensenmann!</div>
+    );
+  }
+  if (secondsLeft === null || secondsLeft > SUDDEN_DEATH_WARNING) return null;
+  return (
+    <div
+      className="text-xs font-black tabular-nums text-violet-800"
+      title="Nach 3 Minuten erscheint der unbesiegbare Schatten-Sensenmann-Kater"
+    >
+      💀 Sensenmann in {formatClock(secondsLeft)}
     </div>
   );
 }

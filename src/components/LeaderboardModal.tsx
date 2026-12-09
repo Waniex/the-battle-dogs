@@ -1,3 +1,4 @@
+import { PrestigeBadge } from './PrestigeBadge';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { KENNEL_NAME_MAX, kennelNameError, normalizeKennelName } from '../game/kennel';
 import type { Progress } from '../game/progress';
@@ -8,6 +9,7 @@ import {
   fetchLeaderboard,
   fetchOwnScore,
   offlineLeaderboard,
+  deckLevelSum,
   submitDojoScore,
   type LeaderboardData,
   type LeaderboardEntry,
@@ -63,6 +65,7 @@ function EntryRow({ entry }: { entry: LeaderboardEntry }) {
       </span>
       <div className="min-w-0 flex-1">
         <div className="truncate font-black">
+          <PrestigeBadge level={entry.prestige} />
           {entry.name}
           {entry.own && <span className="ml-1 text-xs font-bold text-lime-800">(du)</span>}
         </div>
@@ -105,15 +108,26 @@ export function LeaderboardModal({
   const { dojoHighscore, dojoRuns } = progress;
   const best = useMemo(() => bestDojoRun({ dojoHighscore, dojoRuns }), [dojoHighscore, dojoRuns]);
   const bestScore = best?.score ?? 0;
+  const deckLevel = best ? deckLevelSum(progress, best.deck) : 0;
+  const prestige = progress.prestigeLevel;
 
   const loadOnline = useCallback(async (): Promise<LeaderboardData> => {
     // Selbstheilung: Ein lokaler Rekord, der online fehlt oder dort schlechter ist, wird nachgereicht.
     if (userId && kennelName && best) {
       const online = await fetchOwnScore(userId);
-      if (online === null || online < best.score) await submitDojoScore(userId, kennelName, best);
+      if (online === null || online < best.score) {
+        // Rate-Limit oder Ablehnung verhindern nicht das Anzeigen der Liste.
+        await submitDojoScore({
+          name: kennelName,
+          run: best,
+          seasonId: null,
+          deckLevel,
+          prestige,
+        }).catch(() => undefined);
+      }
     }
     return fetchLeaderboard(userId);
-  }, [userId, kennelName, best]);
+  }, [userId, kennelName, best, deckLevel, prestige]);
 
   useEffect(() => {
     if (!configured) return;

@@ -7,7 +7,8 @@ import {
   type ClanSummary,
   type WeeklyPoints,
 } from '../game/clan';
-import { supabase } from './supabaseClient';
+import { sanitizePrestigeLevel } from '../game/prestige';
+import { PRESTIGE_COLUMN, isMissingColumnError, supabase, withPrestigeFallback } from './supabaseClient';
 
 /**
  * Rudel-Clans in Supabase (Tabellen clans und clan_members, Funktionen clan_create, clan_join, clan_leave,
@@ -51,11 +52,17 @@ interface MemberRow {
   weekly_points: number;
   prev_week_id: string | null;
   prev_weekly_points: number;
+  /** Fehlt, solange prestige_v10.sql auf dem Server noch nicht lief. */
+  prestige_level?: number;
 }
 
 const CLAN_COLUMNS =
   'id, name, tag, color, min_rating, owner_id, member_count, week_id, weekly_points, prev_week_id, prev_weekly_points';
 const MEMBER_COLUMNS = 'user_id, clan_id, trainer_name, week_id, weekly_points, prev_week_id, prev_weekly_points';
+
+function memberColumns(withPrestige: boolean): string {
+  return withPrestige ? `${MEMBER_COLUMNS}, ${PRESTIGE_COLUMN}` : MEMBER_COLUMNS;
+}
 
 function weeklyOf(row: Pick<ClanRow, 'week_id' | 'weekly_points' | 'prev_week_id' | 'prev_weekly_points'>): WeeklyPoints {
   return { week: row.week_id, points: row.weekly_points, prevWeek: row.prev_week_id, prevPoints: row.prev_weekly_points };
@@ -95,20 +102,21 @@ export async function fetchMyClan(userId: string, now: Date): Promise<ClanDetail
   const me = own as MemberRow;
   const [clanResult, membersResult] = await Promise.all([
     client.from('clans').select(CLAN_COLUMNS).eq('id', me.clan_id).maybeSingle(),
-    client.from('clan_members').select(MEMBER_COLUMNS).eq('clan_id', me.clan_id),
+    withPrestigeFallback((withPrestige) => client.from('clan_members').select(memberColumns(withPrestige)).eq('clan_id', me.clan_id)),
   ]);
   if (clanResult.error) throw clanResult.error;
   if (membersResult.error) throw membersResult.error;
   if (!clanResult.data) return null;
   const clan = clanResult.data as ClanRow;
   const week = seasonId(now);
-  const members: ClanMemberView[] = ((membersResult.data ?? []) as MemberRow[])
+  const members: ClanMemberView[] = ((membersResult.data ?? []) as unknown as MemberRow[])
     .map((row) => ({
       id: row.user_id,
       name: row.trainer_name,
       points: pointsForWeek(weeklyOf(row), week),
       leader: row.user_id === clan.owner_id,
       own: row.user_id === userId,
+      prestige: sanitizePrestigeLevel(row.prestige_level),
     }))
     .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name, 'de'));
   return {
@@ -118,6 +126,18 @@ export async function fetchMyClan(userId: string, now: Date): Promise<ClanDetail
     ownWeekly: weeklyOf(me),
     leader: clan.owner_id === userId,
   };
+}
+
+/**
+ * Trägt die eigene Prestige-Stufe in die Mitgliederliste des Rudels ein. Ohne Rudel ändert sich nichts;
+ * kennt der Server die Spalte noch nicht (prestige_v10.sql fehlt), passiert ebenfalls nichts.
+ */
+export async function syncClanPrestige(userId: string, prestige: number): Promise<void> {
+  const { error } = await requireClient()
+    .from('clan_members')
+    .update({ [PRESTIGE_COLUMN]: sanitizePrestigeLevel(prestige) })
+    .eq('user_id', userId);
+  if (error && !isMissingColumnError(error)) throw error;
 }
 
 /** Kurzinfo zum eigenen Rudel für den Hauptmenü-Knopf. */

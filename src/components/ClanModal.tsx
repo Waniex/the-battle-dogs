@@ -1,3 +1,4 @@
+import { PrestigeBadge } from './PrestigeBadge';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   CHEST_TIERS,
@@ -15,7 +16,16 @@ import {
 import { isChestClaimed, validateClanFounding, type ClanFounding, type Progress } from '../game/progress';
 import { seasonId } from '../game/season';
 import type { PlayerAccount } from '../lib/auth';
-import { claimChest, clanErrorMessage, createClan, fetchClans, fetchMyClan, joinClan, leaveClan } from '../lib/clans';
+import {
+  claimChest,
+  clanErrorMessage,
+  createClan,
+  fetchClans,
+  fetchMyClan,
+  joinClan,
+  leaveClan,
+  syncClanPrestige,
+} from '../lib/clans';
 
 interface ClanModalProps {
   progress: Progress;
@@ -148,13 +158,14 @@ export function ClanModal({
   const [form, setForm] = useState<ClanFounding>({ name: '', tag: '', color: CLAN_COLORS[0].id, minRating: 0 });
 
   const ownName = progress.kennelName || 'Du';
+  const ownPrestige = progress.prestigeLevel;
   const localClan = progress.localClan;
   const reload = useCallback(() => setNow(new Date()), []);
 
   useEffect(() => {
     let active = true;
     if (!cloud || !userId) {
-      if (localClan) setLoad({ state: 'member', clan: localClanDetails(localClan, ownName, now, simulateSunday) });
+      if (localClan) setLoad({ state: 'member', clan: localClanDetails(localClan, ownName, now, simulateSunday, ownPrestige) });
       else setLoad({ state: 'none', clans: demoClanList(now, simulateSunday) });
       return;
     }
@@ -162,8 +173,17 @@ export function ClanModal({
     fetchMyClan(userId, now)
       .then(async (clan) => {
         if (!active) return;
-        if (clan) setLoad({ state: 'member', clan });
-        else {
+        if (clan) {
+          // Die eigene Prestige-Stufe im Rudel nachtragen, wenn sie sich seit dem letzten Besuch geändert hat.
+          const me = clan.members.find((member) => member.own);
+          if (me && me.prestige !== ownPrestige) {
+            void syncClanPrestige(userId, ownPrestige).catch(() => undefined);
+            const members = clan.members.map((member) => (member.own ? { ...member, prestige: ownPrestige } : member));
+            setLoad({ state: 'member', clan: { ...clan, members } });
+          } else {
+            setLoad({ state: 'member', clan });
+          }
+        } else {
           const clans = await fetchClans('', now);
           if (active) setLoad({ state: 'none', clans });
         }
@@ -174,7 +194,7 @@ export function ClanModal({
     return () => {
       active = false;
     };
-  }, [cloud, userId, localClan, ownName, now, simulateSunday]);
+  }, [cloud, userId, localClan, ownName, ownPrestige, now, simulateSunday]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -697,6 +717,7 @@ function MemberView({
               <span className="w-6 text-right font-black tabular-nums">{index + 1}.</span>
               <span className="min-w-0 flex-1 truncate">
                 {member.leader && '👑 '}
+                <PrestigeBadge level={member.prestige} />
                 {member.name}
                 {member.own && <span className="text-xs text-lime-800"> (du)</span>}
               </span>

@@ -19,13 +19,13 @@ export interface DailyReward {
 }
 
 export const DAILY_REWARDS: ReadonlyArray<DailyReward> = [
-  { day: 1, xp: 500, bones: 0, bonusDog: false },
-  { day: 2, xp: 0, bones: 150, bonusDog: false },
-  { day: 3, xp: 1200, bones: 0, bonusDog: false },
-  { day: 4, xp: 0, bones: 300, bonusDog: false },
-  { day: 5, xp: 2500, bones: 0, bonusDog: false },
-  { day: 6, xp: 0, bones: 500, bonusDog: false },
-  { day: 7, xp: 0, bones: 1500, bonusDog: true },
+  { day: 1, xp: 150, bones: 0, bonusDog: false },
+  { day: 2, xp: 0, bones: 45, bonusDog: false },
+  { day: 3, xp: 360, bones: 0, bonusDog: false },
+  { day: 4, xp: 0, bones: 90, bonusDog: false },
+  { day: 5, xp: 750, bones: 0, bonusDog: false },
+  { day: 6, xp: 0, bones: 150, bonusDog: false },
+  { day: 7, xp: 0, bones: 450, bonusDog: true },
 ];
 
 /** Ergebnis einer Abholung für die Anzeige. */

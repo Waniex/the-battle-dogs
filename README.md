@@ -1,4 +1,4 @@
-# The Battle Dogs – v8.0 Wirtschaft, Legend-Gacha und Hütten-Design
+# The Battle Dogs – v12.0 DogRenderer und Anti-Cheat
 
 2D-Lane-Defense mit Hunden. React + TypeScript + Tailwind für Menü und HUD,
 eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedural.
@@ -7,6 +7,150 @@ eigene 60-FPS-Game-Loop auf einem HTML5-Canvas, alle Grafiken und Sounds prozedu
 Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHub Actions
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
+
+## Datengetriebener DogRenderer und Bestenlisten-Schutz (v12.0)
+
+- **Aussehen als Daten:** [src/data/dogVisuals.ts](src/data/dogVisuals.ts) beschreibt jeden Hund in allen drei Formen
+  (normal, Evolution, True Form) als `DogVisualProfile`: Körperform, Haupt- und Zweitfarbe, Augenfarbe, Ohren,
+  Größe, Zubehör-Ebenen, Aura-Farbe und ob er ein Verrückter Hund ist. Jede Zubehör-Ebene (Hotdog-Brötchen,
+  Ritterhelm, Feuerhelm, Engelsflügel, Heiligenschein, Königsmantel …) wird nur gezeichnet, wenn sie im Profil steht.
+- **Ein Renderer für alles:** [src/engine/DogRenderer.ts](src/engine/DogRenderer.ts) zeichnet Hunde mit
+  `DogRenderer.render(ctx, unit, timestamp)` im Kampf und mit `renderPreview` im Zwinger, Deck-Bau und allen Porträts.
+  Bewegungszustände WALK, WINDUP (Aufladeglühen), ATTACK und KNOCKBACK (Salto) sowie Treffer-Blitz, Eis und
+  Elite-Schimmer kommen aus derselben Stelle. Gegner zeichnen weiter die Sprites aus `src/game/sprites.ts`.
+- **Bestenliste nur noch per RPC:** [supabase/anticheat_v12.sql](supabase/anticheat_v12.sql) entzieht Clients das
+  direkte Schreiben in `dojo_leaderboard` und `dojo_weekly_leaderboard`. Ergebnisse gehen über
+  `submit_dojo_score` (SECURITY DEFINER) mit Login-Pflicht, Welle 1–60, höchstens 40.000 Punkte je Welle
+  (mit Prestige-Zuschlag), Stärke-Obergrenze `60.000 + Deck-Levelsumme × 1.500 + Prestige × 120.000`,
+  45 Sekunden Sperre zwischen zwei Einreichungen und Wochen-Eintrag in einem Schritt. Deck-Level und Prestige
+  nimmt der Server aus dem Cloud-Save; Werte vom Client können sie nur senken. Bei Sperre versucht das Spiel
+  es nach Ablauf einmal erneut.
+- **Supabase:** Das Skript einmal im SQL-Editor ausführen, **nach** `prestige_v10.sql`. Danach können ältere
+  Spielversionen keine Dojo-Ergebnisse mehr hochladen.
+
+## Alpha-Dimension: Welten 7 bis 12 (v11.0)
+
+- **30 neue Stages (7-1 bis 12-5)** in `src/data/stages.ts`, offen ab Alpha-Prestige 1 (`isAlphaDimensionOpen`):
+  - 7-1 ist ab Prestige 1 sofort spielbar, ohne erneuten Sieg auf 6-5. Danach läuft die Kette 7-1 bis 12-5 getrennt von
+    der Erde; 2★ und 3★ öffnen sich je Welt wie gewohnt.
+  - Weitere Wiedergeburten setzen auch die Alpha-Stages zurück, die Dimension selbst bleibt offen.
+  - Stärke auf 1★: Welt 7 1.800–2.200 %, Welt 8 2.400–2.900 %, Welt 9 3.100–3.700 %, Welt 10 4.000–4.800 %,
+    Welt 11 5.200–6.200 %, Welt 12 6.800–8.500 % (dazu Sterne-Stufe und New-Game+-Zuschlag).
+  - Erstsiege bringen zusätzlich Hundemarken (`ALPHA_FIRST_CLEAR_TAGS`): 1★ 1 Gold, 2★ 2 Gold + 1 Regenbogen,
+    3★ 2 Gold + 2 Regenbogen.
+- **Doppelte Alpha-Kristalle:** Alpha-Stages bringen 20 / 30 / 50 Kristalle je 1★ / 2★ / 3★ (`alphaStageFactor`).
+- **Neue Welt-Schätze und Boni** (alle 5 Schätze einer Welt, Stärke nach Qualität):
+  - Pharao-Napf (Welt 7): +15 % Alpha-Kristalle bei der nächsten Wiedergeburt.
+  - Poseidon-Halsband (Welt 8): −30 % Frost- und Bremsdauer auf eigenen Hunden.
+  - Himmelsflügel (Welt 9): +12 % Lauf- und Angriffstempo aller Hunde.
+  - Quanten-Chip (Welt 10): +8 % Krit-Chance für Hunde mit Krit.
+  - Unterwelt-Knochen (Welt 11): +20 % Schaden gegen Bosse und Katzen.
+  - Urknall-Relikt (Welt 12): +25 % HP und Angriff aller Hunde.
+- **Sechs neue Gegner** (`src/game/config.ts`) und drei neue Fähigkeiten in der Engine:
+  - Mumien-Kater (`REVIVE`): wickelt sich beim ersten Tod ein und steht nach 2,5 s mit 50 % HP wieder auf.
+  - Kraken-Katze: alle 4 s Flächenschlag, der bremst und zurückschleudert.
+  - Seraph-Erzengel-Kater (`HEAL_AURA`): heilt alle 5 s alle Katzen in 250 Umkreis um 10 % ihrer Max-HP.
+  - Omega-Mecha-Löwe: gepanzert (ohne Krit 1 Schaden) mit Laser-Fern-Druckwelle.
+  - Dämonen-Luchs: unverrückbar, Gift mit 20 % der Max-HP.
+  - Ur-Katzen-Göttin Bastet-Omega (`KNOCKBACK_HEAL`, Final-Boss 12-5): Druckwellen, heilt sich bei jedem Knockback
+    um 3 % und ruft bei 75, 50 und 25 % HP die Wächter der Welten 7 bis 11.
+- Das Gegner-Radar warnt vor Wiederauferstehung und Heil-Aura; das Prestige-Fenster zeigt Erde- und Alpha-Stages
+  getrennt und den Pharao-Napf-Zuschlag.
+- Die Weltkarte hat einen Kampagnen-Umschalter „Erde (Welten 1–6)“ / „Alpha-Dimension (Welten 7–12)“ mit
+  Fortschritt je Kampagne. Vor Prestige 1 ist der Alpha-Reiter mit Schloss gesperrt („Benötigt Alpha-Prestige 1“).
+- Jede Alpha-Welt hat eine eigene animierte Kulisse mit Parallaxe und eigenem Boden (`src/game/alphaBackdrops.ts`):
+  Pyramiden mit Oase und Sandwehen, versunkenes Atlantis mit Lichtfingern, Fischen und Luftblasen, schwebende
+  Wolkentempel, Matrix-Datenregen mit Server-Türmen, Unterwelt mit Blutmond, Geisterlichtern und Fackeln sowie
+  ein Kosmos mit Nebeln, Spiralgalaxie, Ringplanet und Kristallen.
+- Die sechs Alpha-Gegner haben eigene Sprites; der Mumien-Kater wickelt sich beim Wiederauferstehen sichtbar in
+  Bandagen, mit Fortschrittsbalken und goldenem Aufglühen kurz vor dem Aufstehen.
+
+## Kampf-Balance und Gegner-Bedrohung (v9.5, Schritt 1)
+
+- **True Form erst ab Gesamtlevel 35** (plus Hundemarken). Das Zwinger-Menü zeigt „Benötigt Lvl 35 + Hundemarken“
+  mit Fortschrittsbalken. True Forms, die ein Spielstand vorher schon freigeschaltet hatte, bleiben erhalten;
+  Arena-Teams aus dieser Zeit gelten ab der alten Grenze 20 weiter als gültig (`LEGACY_TRUE_FORM_LEVEL`).
+- **Soft-Cap ab Level 30:** Bis Level 30 bringt jedes Level +10 % HP und Angriff, ab Level 31 nur noch +5 %
+  (`dogStatMultiplier` in `src/game/progress.ts`). Level 30 = 390 %, Level 50 = 490 %.
+- **Höchstens 15 eigene Hunde gleichzeitig** auf dem Feld (`MAX_PLAYER_UNITS`); die Stage-Regel MAX_DEPLOY_10
+  senkt das weiter auf 10. Das HUD zählt mit und meldet „Rudel voll (15/15)“.
+- **Echter Flächenschaden:** Alle Bosse sowie Saugroboter, Samurai-Luchs, Alchemisten-Perser und Katzen-Zeppelin
+  treffen jeden Hund in ihrer Reichweite gleichzeitig.
+- **Neue Gegner-Fähigkeiten** (`src/game/combat.ts`):
+  - `OMNI_STRIKE` (Imperator-Kater, Sphinx-Gott): trifft zusätzlich bis 150 Einheiten hinter der Reichweite.
+  - `TOXIC` (Alchemisten-Perser, Katzen-Zeppelin, Sphinx-Gott): jeder Treffer kostet zusätzlich 15 % der
+    maximalen HP. Status-immune Hunde (Mecha-Fenrir) sind gegen Gift geschützt.
+  - `PUSHBACK`: Der Samurai-Luchs und alle Elite-Katzen stoßen getroffene Hunde Richtung Hundehütte zurück.
+- **Sudden Death:** Dauert ein Kampagnen- oder Event-Kampf länger als 3 Minuten, springt der unbesiegbare
+  Schatten-Sensenmann-Kater aus der Gegner-Basis (99.999 Schaden, extrem schnell). 30 Sekunden vorher warnt ein
+  Banner, die Wellen-Anzeige zählt die letzte Minute herunter. Dojo und Arena haben eigene Zeitlimits und bleiben verschont.
+- **Boss-Eskorten:** Erscheint ein Boss über eine Basis-HP-Schwelle, rücken drei schnelle Angreifer und zwei
+  gepanzerte Blocker aus dem Gegner-Pool der Stage mit an.
+
+## Alpha-Prestige und New Game+ (v10.0)
+
+- **Spielstand:** neue Felder `prestigeLevel`, `alphaCrystals`, `prestigeUpgrades` (5 Upgrades, je Stufe 0 bis 20)
+  und `trueFormRights`. Ältere localStorage- und Cloud-Stände starten mit Prestige 0, 0 Kristallen und leerem Skillbaum.
+- **Freischaltung:** Die Alpha-Wiedergeburt ist möglich, sobald Stage 6-5 auf 1★ geschafft ist (`canPrestige`).
+- **Reset** (`performPrestige` in `src/game/progress.ts`): Kampagne auf allen Sterne-Stufen, Welt-Schätze, gekaufte
+  Hunde-Level (zurück auf 1), Technologie-Labor und unverbrauchte XP. Es bleiben alle Hunde, Bonus-Level aus
+  Duplikaten, Goldene Knochen, Hundemarken, Arena-Wertung, Dojo-Rekorde, Rudel, Hütten-Aufsätze und -Skins.
+  Freigeschaltete True Forms werden zu Rechten: Sie kehren ohne neue Hundemarken zurück, sobald der Hund wieder
+  Gesamtlevel 35 erreicht. Der Zwinger zeigt dafür „🐺 Alpha-Recht: ab Lvl 35 wieder aktiv“.
+- **Alpha-Kristalle** (`prestigeCrystalPreview`): +10 je Stage auf 1★, +15 je 2★, +25 je 3★, +2 je Welt-Schatz und
+  +1 je 10 Zwinger-Ränge.
+- **Skillbaum** (`src/game/prestige.ts`, Kauf mit `buyPrestigeUpgrade`): Alpha-Weisheit (+15 % XP aus allen Kämpfen),
+  Knochen-Instinkt (+5 % Knochen aus Stages und Dojo), Kriegs-Veteran (+10 % HP und Angriff), Schatz-Magnet (+5 %
+  Schatz-Fundchance), Meister-Fütterung (+150 Start-Leckerlis, +8 % Regeneration), jeweils pro Stufe. Ein Upgrade
+  kostet je nach Art 15 bis 30 Kristalle für Stufe 1, jede weitere Stufe 10 bis 18 mehr.
+- **Level-Cap:** 50 + 5 je Prestige-Stufe (P1: 55, P2: 60).
+- **New Game+:** Auf Prestige-Stufe n haben alle Gegner und Bosse der Kampagnen-Stages (1 + 0,2 · n)-fache HP und
+  Angriff. Dojo, Arena und Events bleiben unverändert. Gegner-Radar und Deck-Empfehlung rechnen die Verstärkung mit ein.
+- **Prestige-Abzeichen** vor dem Zwinger-Namen in Dojo-Bestenliste, Saison-Rangliste, Arena (Gegner und Rangliste)
+  und Rudel: P1 Bronze-Stern, P2 Silber-Stern, P3 und P4 Gold-Krone, ab P5 der Kosmische Alpha-Wolf.
+- **Supabase:** [supabase/prestige_v10.sql](supabase/prestige_v10.sql) einmal im SQL-Editor ausführen. Es ergänzt
+  `prestige_level` in `player_saves` (aus dem Spielstand berechnet), `dojo_leaderboard`, `dojo_weekly_leaderboard`,
+  `arena_defenses` und `clan_members`. Bis das Skript läuft, liest und schreibt das Spiel einfach ohne die Spalte weiter.
+
+- **Prestige-Fenster** (`src/components/PrestigeModal.tsx`), erreichbar über die breite Kachel „Alpha-Prestige“ im
+  Hauptmenü (mit „!“, sobald eine Wiedergeburt bereitsteht):
+  - Reiter **Wiedergeburt:** Kristall-Ausbeute live nach Quelle aufgeschlüsselt, Gegenüberstellung „Wird
+    zurückgesetzt“ / „Bleibt erhalten“ mit den aktuellen Zahlen des Spielstands, Vorschau auf die nächste Stufe
+    (Level-Cap, Gegner-Verstärkung, Abzeichen) und eine zweistufige Bestätigung.
+  - Reiter **Skillbaum:** die fünf Upgrades mit Stufenbalken (0 bis 20), aktueller Gesamtwirkung und Preis der
+    nächsten Stufe.
+- Nach der Wiedergeburt springt die Weltkarte auf Welt 1 (1★). Angemeldete Spieler tragen die neue Prestige-Stufe
+  sofort in Dojo-Bestenliste, Arena-Team und Rudel ein. Neben XP und Knochen zeigt das Hauptmenü das Abzeichen und die
+  Alpha-Kristalle, sobald es welche gibt.
+
+## Wirtschaft, Stage-Stärke und Gegner-Radar (v9.5, Schritt 2)
+
+- **Belohnungen um rund 70 % gekürzt:**
+  - Startgeschenk 300 Goldene Knochen (`START_BONES`). Alte Spielstände behalten ihren Kontostand.
+  - Stage-XP: Der erste Sieg bringt den Stage-Wert einmal (90 XP in 1-1 bis 4.800 XP in 6-5, statt bisher doppelt),
+    jede Wiederholung nur noch 50 % davon (`REWARD_RULES` in `src/data/stages.ts`).
+  - Knochen: Der erste 1★-Sieg bringt 25 (Stage 1-1) bis 50 (Stage 6-5), jede Wiederholung 30 % davon.
+    Der erste Sieg auf 2★ bringt 60 Knochen, auf 3★ 100 (plus Hundemarken wie bisher).
+  - Stempelkarte und Sonntags-Truhe zahlen 30 % der alten Werte.
+- **Magnification je Welt:** Die Gegner-Stärke (HP und Angriff) kommt jetzt aus einer Tabelle
+  (`WORLD_MAGNIFICATION`), von Stage 1 bis Stage 5 der Welt linear ansteigend:
+
+  | Welt | 1★ | 2★ (×1,8) | 3★ (×2,8) |
+  |---:|---|---|---|
+  | 1 | 100–150 % | 180–270 % | 280–420 % |
+  | 2 | 170–250 % | 306–450 % | 476–700 % |
+  | 3 | 280–400 % | 504–720 % | 784–1.120 % |
+  | 4 | 450–650 % | 810–1.170 % | 1.260–1.820 % |
+  | 5 | 700–1.000 % | 1.260–1.800 % | 1.960–2.800 % |
+  | 6 | 1.100–1.600 % | 1.980–2.880 % | 3.080–4.480 % |
+
+  Bosse bekommen zusätzlich ihren eigenen Boss-Faktor. Auf 2★ und 3★ rücken die Wellen außerdem 25 % schneller an.
+- **Vorhut-Wellen:** Ab Stage 3 der Kampagne rennen die schnellsten Gegner der Stage schon nach 2 bis 4 Sekunden los
+  (Welt 1: zwei, Welt 2 und 3: drei, ab Welt 4: vier). Wer am Anfang nur den Fressnapf levelt, verliert Hütten-HP.
+- **Gegner-Radar mit Warnungen:** Jede Stage zeigt ihre Stärke in Prozent und Gefahren-Hinweise wie
+  „⚠️ Flächenschaden“, „⚠️ Prozent-Schaden“, „⚠️ Metall-Panzerung“, „⚠️ Fern-Druckwelle“, „⚠️ Rückstoß“ und
+  „💀 Sensenmann ab 3:00“. Dazu kommt das empfohlene Durchschnitts-Level fürs Deck im Vergleich zum eigenen Deck;
+  ist das Rudel zu schwach, färbt sich der Hinweis rot.
 
 ## Legend-Gacha, Kapsel-Banner und Hütten-Design (v8.0, Schritt 2)
 
@@ -111,12 +255,12 @@ Welt-Reitern. Er zeigt den Fortschritt je Stufe und sperrt Stufen, die noch nich
 
 | Stufe | Freischaltung | Gegner-HP und -Angriff | Erster Sieg auf der Stufe |
 |---|---|---|---|
-| 1★ | sofort (Kampagnen-Kette) | 1× | doppelte XP und Knochen, Schatz sicher |
-| 2★ | alle 5 Stages der Welt auf 1★ | 1,5× | +150 Knochen, 2 Silber- und 1 Gold-Marke |
-| 3★ | alle 5 Stages der Welt auf 2★ | 2,2× | +300 Knochen, 1 Regenbogen-Marke |
+| 1★ | sofort (Kampagnen-Kette) | Welt-Magnification | Stage-XP und 25–50 Knochen, Schatz sicher |
+| 2★ | alle 5 Stages der Welt auf 1★ | 1,8× davon, 25 % schnellere Wellen | 60 Knochen, 2 Silber- und 1 Gold-Marke |
+| 3★ | alle 5 Stages der Welt auf 2★ | 2,8× davon, 25 % schnellere Wellen | 100 Knochen, 1 Regenbogen-Marke |
 
-Auf 2★ und 3★ beginnt die Stage-Kette in jeder Welt neu bei Stage 1. Jeder Sieg bringt die einfache
-Stage-Belohnung, und der Welt-Schatz kann wie bei jedem Wiederholungs-Sieg gefunden oder verbessert werden.
+Auf 2★ und 3★ beginnt die Stage-Kette in jeder Welt neu bei Stage 1. Der erste Sieg bringt die volle Stage-XP,
+Wiederholungen die Hälfte; der Welt-Schatz kann wie bei jedem Wiederholungs-Sieg gefunden oder verbessert werden.
 Die Stufe skaliert über `starStage()` die Werte `enemyScale` und `bossScale` der Stage, also auch Bosse, Elites
 und Boss-Trigger. Die Knoten der Karte zeigen das beste Ergebnis (☆☆☆ bis ★★★).
 
@@ -156,8 +300,8 @@ Mindest-Wertung, Truhen-Fortschritt) oder für 500 Goldene Knochen ein eigenes g
 | Arena-Sieg / Rache-Sieg | +100 / +200 |
 | Dojo-Lauf | Punktestand ÷ 200 (höchstens 1.500) |
 
-Die **Sonntags-Truhe** hat fünf Stufen: 2.500 Punkte (150 🦴 + 1.000 XP), 7.500 (300 🦴 + 2× Bronze),
-15.000 (500 🦴 + 2× Silber), 30.000 (900 🦴 + 1× Gold) und 50.000 (1.500 🦴 für eine 10+1-Ziehung + 1× Regenbogen).
+Die **Sonntags-Truhe** hat fünf Stufen: 2.500 Punkte (45 🦴 + 300 XP), 7.500 (90 🦴 + 2× Bronze),
+15.000 (150 🦴 + 2× Silber), 30.000 (270 🦴 + 1× Gold) und 50.000 (450 🦴 + 1× Regenbogen).
 Sonntags (montags nachträglich für die Vorwoche) öffnet jedes Mitglied mit mindestens 100 eigenen Wochenpunkten
 die erreichte Truhe, einmal pro Woche. Der Schalter **Sonntag simulieren (Test)** im Clan-Fenster öffnet sie sofort.
 Online gilt das Rudel auf dem Server, offline ein lokales Rudel im Spielstand.
@@ -169,7 +313,7 @@ nur über diese Funktionen; der Server prüft Abklingzeiten, Mitgliedschaft und 
 
 ## True Form und Hütten-Aufsätze (v5.0, Phase 1)
 
-**True Form (Stufe 3):** Ab Gesamtlevel 20 (Level plus Bonus-Level) lässt sich im Zwinger die True Form
+**True Form (Stufe 3):** Ab Gesamtlevel 35 (seit v9.5, vorher 20; Level plus Bonus-Level) lässt sich im Zwinger die True Form
 freischalten. Sie kostet Hundemarken je nach Seltenheit (Basis 5× Bronze + 2× Silber, Selten 4× Silber + 1× Gold,
 Super 3× Silber + 2× Gold, Ultra 3× Gold + 1× Regenbogen, Exklusiv 2× Gold + 1× Regenbogen) und gibt
 +25 % HP und Schaden auf die Evolution, dazu eine stärkere Fähigkeit (`TRUE_FORMS` in `src/game/config.ts`).
@@ -294,13 +438,13 @@ und `dailyStep` (zuletzt gestempelter Tag, 0 bis 7); ältere Spielstände bekomm
 
 | Tag | Belohnung |
 |----:|-----------|
-| 1 | +500 XP |
-| 2 | +150 Goldene Knochen |
-| 3 | +1.200 XP |
-| 4 | +300 Goldene Knochen |
-| 5 | +2.500 XP |
-| 6 | +500 Goldene Knochen |
-| 7 | +1.500 Goldene Knochen, beim ersten Mal dazu der exklusive **Goldene Wachhund** |
+| 1 | +150 XP |
+| 2 | +45 Goldene Knochen |
+| 3 | +360 XP |
+| 4 | +90 Goldene Knochen |
+| 5 | +750 XP |
+| 6 | +150 Goldene Knochen |
+| 7 | +450 Goldene Knochen, beim ersten Mal dazu der exklusive **Goldene Wachhund** |
 
 Der Goldene Wachhund (Allround-Wächter, 750 Leckerlis, 20 % Krit, immun gegen Boss-Druckwellen;
 Evolution Platin-Wachhund mit Flächenangriff und 30 % Krit) kommt nicht in Kapseln vor.
@@ -477,12 +621,13 @@ Im Menü „Zwinger & Upgrades" wechselst du frei zwischen Normal und Evolution.
 - **Freche Taube** schwebt über dem Boden und wirft Federn aus mittlerer Distanz.
 - **Tierarzt Dr. Spritze** ist der Boss von Stage 4 und schickt alle 9 Sekunden eine Druckwelle.
 - **Stage 4 „Praxis Dr. Spritze"** ist für Level 8 bis 10 gedacht.
-- **Gegner-Radar:** Jede Stage-Karte zeigt vor dem Kampf die vorkommenden Attribute und Gegner.
+- **Gegner-Radar:** Jede Stage-Karte zeigt vor dem Kampf die vorkommenden Attribute und Gegner,
+  seit v9.5 auch Stärke in Prozent, Gefahren-Warnungen und das empfohlene Deck-Level.
 
 ## Gacha und Kapsel-Hunde (v3.0, Meilenstein 3)
 
-- **Goldene Knochen:** 1.500 als Startgeschenk, dazu 60 / 90 / 130 / 200 pro Stage-Sieg
-  (beim ersten Sieg das Doppelte).
+- **Goldene Knochen:** 300 als Startgeschenk, dazu 25 bis 50 für den ersten Stage-Sieg
+  (Wiederholungen 30 % davon, seit v9.5).
 - **Ziehung:** 1 Kapsel für 150 oder 10 + 1 Kapseln für 1.500 mit mindestens einem
   Super-Selten-Fund. Chancen: Selten 70 %, Super Selten 25 %, Ultra Selten 5 %.
 - **Duplikate:** Im Kapsel-Bildschirm einlösen, entweder als +1 Bonus-Level (höchstens +10)
@@ -612,8 +757,8 @@ Die ganze Kampagne dauert im Mittel etwa 45 Kämpfe (Spanne 33 bis 120).
 
 ## Fortschritt (Meilenstein 3)
 
-- **XP:** Ein Sieg bringt die Stage-Belohnung (150 / 300 / 500), der erste Sieg das Doppelte.
-  Eine Niederlage bringt bis zu 30 % davon, je nach Schaden an der Gegner-Basis.
+- **XP:** Der erste Sieg bringt die Stage-Belohnung, jede Wiederholung die Hälfte (seit v9.5).
+  Eine Niederlage bringt bis zu 30 % der Wiederholungs-XP, je nach Schaden an der Gegner-Basis.
 - **Upgrades:** Jeder eigene Hund (+12 % HP und Schaden pro Level), die Hundehütte
   (+20 % HP) und die Leckerli-Regeneration (+8 %) lassen sich bis Level 10 steigern.
 - **Stages:** Stage 2 und 3 öffnen sich, sobald die Stage davor geschafft ist.

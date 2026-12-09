@@ -38,8 +38,13 @@ import {
 import {
   activeForm,
   attachmentUpgradeCost,
+  FULL_LEVEL_GAIN,
+  SOFT_CAP_LEVEL,
+  SOFT_LEVEL_GAIN,
+  dogLevelCap,
   dogStatMultiplier,
   hasTagsForTrueForm,
+  hasTrueFormRight,
   isEvolutionUnlocked,
   isTrueFormLevelReached,
   isTrueFormUnlocked,
@@ -315,6 +320,7 @@ function DogPanel({
   onSetForm: (id: DogId, form: DogForm) => void;
   onUnlockTrueForm: (id: DogId) => void;
 }) {
+  const levelCap = dogLevelCap(progress);
   return (
     <>
       <section className="flex flex-wrap items-center gap-2 rounded-2xl border-4 border-stone-900 bg-white px-3 py-2 shadow-[0_4px_0_0_#1c1917]">
@@ -329,9 +335,11 @@ function DogPanel({
           </span>
         ))}
         <span className="w-full text-xs font-semibold text-stone-600">
-          Hunde steigen bis Gesamtlevel {DOG_LEVEL_CAP}: Level 1–10 sind günstig, 11–20 moderat, ab 21 wird jedes Level
-          22 % teurer. Bonus-Level aus Duplikaten zählen mit und sparen die günstigen Stufen. True Form ab Gesamtlevel{' '}
-          {TRUE_FORM_LEVEL}.
+          Hunde steigen bis Gesamtlevel {levelCap}
+          {progress.prestigeLevel > 0 && ` (Prestige ${progress.prestigeLevel}: +${levelCap - DOG_LEVEL_CAP})`}: Level 1–10 sind günstig, 11–20 moderat, ab 21 wird jedes Level
+          22 % teurer. Bonus-Level aus Duplikaten zählen mit und sparen die günstigen Stufen. Bis Level {SOFT_CAP_LEVEL}{' '}
+          bringt jedes Level +{Math.round(FULL_LEVEL_GAIN * 100)} % HP und Angriff, danach nur noch +
+          {Math.round(SOFT_LEVEL_GAIN * 100)} %. Den großen Sprung macht die True Form ab Gesamtlevel {TRUE_FORM_LEVEL}.
         </span>
       </section>
 
@@ -351,7 +359,7 @@ function DogPanel({
                   <div className="font-black">
                     {getDogDef(dog, form).name}{' '}
                     <span className="rounded bg-stone-900 px-1.5 py-0.5 text-xs text-white tabular-nums">
-                      Level {total} / {DOG_LEVEL_CAP}
+                      Level {total} / {levelCap}
                       {plus > 0 && ` (davon +${plus} Bonus)`}
                     </span>
                   </div>
@@ -626,6 +634,8 @@ function FormPanel({ progress, dog, form, onSetForm, onUnlockTrueForm }: FormPan
   const evolutionOpen = isEvolutionUnlocked(progress, dog);
   const trueOpen = isTrueFormUnlocked(progress, dog);
   const trueLevelReached = isTrueFormLevelReached(progress, dog);
+  // Nach einer Alpha-Wiedergeburt kehrt eine schon einmal freigeschaltete True Form ab Level 35 ohne Marken zurück.
+  const trueRight = hasTrueFormRight(progress, dog);
   const options: DogForm[] = ['normal', ...(evolutionOpen ? (['evolved'] as const) : []), ...(trueOpen ? (['true'] as const) : [])];
   const cost = trueFormCost(dog);
   const canUnlock = trueLevelReached && !trueOpen && hasTagsForTrueForm(progress, dog);
@@ -650,7 +660,7 @@ function FormPanel({ progress, dog, form, onSetForm, onUnlockTrueForm }: FormPan
         <div className="min-w-0 flex-1 basis-40">
           <div className="font-black">True Form: {TRUE_FORMS[dog].name}</div>
           <div className="text-stone-600">{TRUE_FORMS[dog].summary} · +25 % HP und Schaden</div>
-          {!trueOpen && <TagCost cost={cost} owned={progress.dogTags} />}
+          {!trueOpen && !trueRight && <TagCost cost={cost} owned={progress.dogTags} />}
         </div>
         {trueOpen ? null : trueLevelReached ? (
           <button
@@ -664,8 +674,24 @@ function FormPanel({ progress, dog, form, onSetForm, onUnlockTrueForm }: FormPan
             {canUnlock ? '✨ Freischalten' : 'Marken fehlen'}
           </button>
         ) : (
-          <span className="rounded-lg border-2 border-dashed border-stone-500 px-2 py-1 text-stone-500">
-            🔒 ab Gesamtlevel {TRUE_FORM_LEVEL} (jetzt {totalDogLevel(progress, dog)})
+          <span
+            className="flex min-w-36 flex-col gap-1 rounded-lg border-2 border-dashed border-stone-500 px-2 py-1 text-stone-500"
+            title={
+              trueRight
+                ? `Recht aus einem früheren Durchlauf: Ab Gesamtlevel ${TRUE_FORM_LEVEL} ist die True Form ohne Marken wieder da`
+                : `Die True Form braucht Gesamtlevel ${TRUE_FORM_LEVEL} und die Hundemarken`
+            }
+          >
+            <span>{trueRight ? `🐺 Alpha-Recht: ab Lvl ${TRUE_FORM_LEVEL} wieder aktiv` : `🔒 Benötigt Lvl ${TRUE_FORM_LEVEL} + Hundemarken`}</span>
+            <span className="flex items-center gap-1.5 tabular-nums">
+              <span className="block h-1.5 flex-1 overflow-hidden rounded-full bg-stone-300">
+                <span
+                  className="block h-full rounded-full bg-fuchsia-400"
+                  style={{ width: `${Math.min(100, (totalDogLevel(progress, dog) / TRUE_FORM_LEVEL) * 100)}%` }}
+                />
+              </span>
+              {totalDogLevel(progress, dog)} / {TRUE_FORM_LEVEL}
+            </span>
           </span>
         )}
       </div>

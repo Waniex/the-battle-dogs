@@ -16,13 +16,20 @@ import { DAILY_DAYS, isValidDateString } from './daily';
 import { kennelNameError, normalizeKennelName, sanitizeKennelName } from './kennel';
 import { DOJO_RANKS, dojoRankForScore, type DojoRank, type DojoRankId } from './dojo';
 import {
+  ALPHA_FIRST_WORLD,
+  ALPHA_UNLOCK_PRESTIGE,
   LEGACY_STAGE_MAP,
+  REWARD_RULES,
   STAGES,
   STAGE_IDS,
   STAR_LEVEL_INFO,
   TREASURE_FIND_CHANCE,
   computeWorldBonuses,
+  starMagnification,
+  isAlphaWorld,
+  getStage,
   isStageId,
+  stageFirstClearTags,
   rollTreasure,
   worldStages,
   type ArenaDef,
@@ -52,7 +59,20 @@ import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, S
 import { boosterCost, isBoosterAvailable, type BoosterId } from './boosters';
 import { DEFAULT_HOUSE_SKIN, HOUSE_SKINS, HOUSE_SKIN_ORDER, isHouseSkinId, type HouseSkinId } from './houseSkins';
 import {
-  DOG_LEVEL_CAP,
+  PRESTIGE,
+  PRESTIGE_UPGRADE_ORDER,
+  createPrestigeUpgrades,
+  crystalYield,
+  dogLevelCapFor,
+  newGamePlusMultiplier,
+  prestigeEffects,
+  prestigeUpgradeCost,
+  sanitizePrestigeLevel,
+  type CrystalYield,
+  type PrestigeUpgradeId,
+  type PrestigeUpgrades,
+} from './prestige';
+import {
   MAX_TECH_LEVEL,
   RANK_STEP,
   SHRINE_DONATIONS,
@@ -78,8 +98,8 @@ import {
 
 /** So viele Bonus-Level aus Duplikaten kann ein Hund höchstens sammeln. */
 export const MAX_PLUS_LEVEL = 10;
-/** Startgeschenk an Goldenen Knochen. */
-export const START_BONES = 1500;
+/** Startgeschenk neuer Spielstände: reicht für zwei Einzelziehungen zum Reinschnuppern. */
+export const START_BONES = 300;
 
 /** Hunde-Level oder eine Technologie im Labor. */
 export type UpgradeKey = DogId | TechId;
@@ -169,6 +189,17 @@ export interface Progress {
   houseSkins: HouseSkinId[];
   /** Ausgerüsteter Hütten-Skin. */
   houseSkin: HouseSkinId;
+  /** Anzahl der Alpha-Wiedergeburten (New Game+), 0 = noch keine. */
+  prestigeLevel: number;
+  /** Unverbrauchte Alpha-Kristalle für den Prestige-Skillbaum. */
+  alphaCrystals: number;
+  /** Stufen der dauerhaften Prestige-Upgrades (0 bis PRESTIGE.maxUpgradeLevel), überstehen jede Wiedergeburt. */
+  prestigeUpgrades: PrestigeUpgrades;
+  /**
+   * True-Form-Rechte aus früheren Durchläufen: Diese Hunde bekommen ihre True Form ohne neue Hundemarken
+   * zurück, sobald sie wieder das Gesamtlevel TRUE_FORM_LEVEL erreichen.
+   */
+  trueFormRights: DogId[];
 }
 
 /** Alle Verrückten Hunde, die es geben kann. */
@@ -232,6 +263,11 @@ export interface BattleSetup {
   boosters?: ReadonlyArray<BoosterId>;
   /** Design der eigenen Hütte; fehlt = Standard-Hundehütte. */
   houseSkin?: HouseSkinId;
+  /**
+   * New Game+: Prestige-Stufe des Spielers, nur bei Kampagnen-Stages gesetzt. Jede Stufe gibt allen Gegnern
+   * und Bossen der Stage +20 % HP und Angriff; fehlt oder 0 = keine Verstärkung.
+   */
+  newGamePlus?: number;
 }
 
 /** Ein Schatz-Fund nach einem Sieg. */
@@ -347,6 +383,10 @@ export function createDefaultProgress(): Progress {
     shrineXp: 0,
     houseSkins: [DEFAULT_HOUSE_SKIN],
     houseSkin: DEFAULT_HOUSE_SKIN,
+    prestigeLevel: 0,
+    alphaCrystals: 0,
+    prestigeUpgrades: createPrestigeUpgrades(),
+    trueFormRights: [],
   };
 }
 
@@ -365,11 +405,13 @@ export function battleBonuses(progress: Progress): WorldBonuses {
   const world = computeWorldBonuses(progress.treasures);
   const rank = rankBonuses(kennelRank(progress));
   const skin = HOUSE_SKINS[progress.houseSkin];
+  const alpha = prestigeEffects(progress.prestigeUpgrades);
   return {
     ...world,
-    startTreats: world.startTreats + rank.startTreats,
-    dogHp: world.dogHp + rank.dogHp,
-    dogAtk: world.dogAtk + rank.dogAtk,
+    regen: world.regen + alpha.regen,
+    startTreats: world.startTreats + rank.startTreats + alpha.startTreats,
+    dogHp: world.dogHp + rank.dogHp + alpha.dogPower,
+    dogAtk: world.dogAtk + rank.dogAtk + alpha.dogPower,
     critDamage: world.critDamage + skin.critDamage,
     cooldown: world.cooldown * (1 - skin.cooldown),
   };
@@ -448,13 +490,24 @@ export function buyBoosters(progress: Progress, boosters: ReadonlyArray<BoosterI
 }
 
 /** XP-Faktor aus dem Wissenschafts-Halsband. */
+/** XP-Multiplikator aus XP-Halsband, Hütten-Skin und der Alpha-Weisheit des Prestige-Skillbaums. */
 export function xpFactor(progress: Progress): number {
-  return xpCollarMultiplier(progress.upgrades.xpCollar) + HOUSE_SKINS[progress.houseSkin].xp;
+  const base = xpCollarMultiplier(progress.upgrades.xpCollar) + HOUSE_SKINS[progress.houseSkin].xp;
+  return base * prestigeEffects(progress.prestigeUpgrades).xp;
 }
 
-/** Fundchance für Welt-Schätze bei Wiederholungs-Siegen, erhöht durch die Schatz-Spürnase (höchstens 100 %). */
+/** Knochen aus Stages und Dojo mit dem Knochen-Instinkt des Prestige-Skillbaums. */
+function scaleBones(progress: Progress, bones: number): number {
+  return Math.round(bones * prestigeEffects(progress.prestigeUpgrades).bones);
+}
+
+/**
+ * Fundchance für Welt-Schätze bei Wiederholungs-Siegen, erhöht durch die Schatz-Spürnase und den
+ * Schatz-Magneten des Prestige-Skillbaums (höchstens 100 %).
+ */
 export function treasureFindChance(progress: Progress): number {
-  return Math.min(1, TREASURE_FIND_CHANCE + treasureNoseBonus(progress.upgrades.treasureNose));
+  const magnet = prestigeEffects(progress.prestigeUpgrades).treasureChance;
+  return Math.min(1, TREASURE_FIND_CHANCE + treasureNoseBonus(progress.upgrades.treasureNose) + magnet);
 }
 
 function scaleXp(progress: Progress, xp: number): number {
@@ -463,9 +516,21 @@ function scaleXp(progress: Progress, xp: number): number {
 
 // ---------------------------------------------------------------- Level und Werte
 
-/** HP und Schaden eines Hundes: +12 % pro Level. */
+/** Bis zu diesem Gesamtlevel steigen HP und Schaden voll, danach nur noch halb so stark. */
+export const SOFT_CAP_LEVEL = 30;
+/** Zuwachs je Level bis zum Soft-Cap (+10 %). */
+export const FULL_LEVEL_GAIN = 0.1;
+/** Zuwachs je Level ab Level 31 (+5 %). */
+export const SOFT_LEVEL_GAIN = 0.05;
+
+/**
+ * HP und Schaden eines Hundes: +10 % pro Level bis Level 30, ab Level 31 nur noch +5 % pro Level.
+ * Der große Sprung jenseits von Level 30 kommt damit von der True Form ab Level 35.
+ */
 export function dogStatMultiplier(level: number): number {
-  return 1 + 0.12 * (level - 1);
+  const full = Math.min(level, SOFT_CAP_LEVEL) - 1;
+  const reduced = Math.max(0, level - SOFT_CAP_LEVEL);
+  return 1 + FULL_LEVEL_GAIN * full + SOFT_LEVEL_GAIN * reduced;
 }
 
 export function isTechKey(key: UpgradeKey): key is TechId {
@@ -478,6 +543,11 @@ export function getUpgradeLevel(upgrades: UpgradeLevels, key: UpgradeKey): numbe
 }
 
 /** Gesamtlevel eines Hundes: gekauftes Level plus Bonus-Level. */
+/** Höchstes Gesamtlevel eines Hundes in diesem Spielstand: 50, plus 5 je Prestige-Stufe. */
+export function dogLevelCap(progress: Pick<Progress, 'prestigeLevel'>): number {
+  return dogLevelCapFor(progress.prestigeLevel);
+}
+
 export function totalDogLevel(progress: Progress, id: DogId): number {
   return progress.upgrades.dogs[id] + progress.plusLevels[id];
 }
@@ -503,7 +573,7 @@ export function battleUpgrades(progress: Progress): UpgradeLevels {
 export function upgradeCost(progress: Progress, key: UpgradeKey): number | null {
   if (isTechKey(key)) return techUpgradeCost(key, progress.upgrades[key]);
   const total = totalDogLevel(progress, key);
-  if (total >= DOG_LEVEL_CAP) return null;
+  if (total >= dogLevelCap(progress)) return null;
   return tieredUpgradeCost(DOG_BASE_COST[key], total);
 }
 
@@ -529,9 +599,19 @@ export function isTrueFormLevelReached(progress: Progress, id: DogId): boolean {
   return totalDogLevel(progress, id) >= TRUE_FORM_LEVEL;
 }
 
-/** Die True Form ist freigeschaltet und das Level reicht: Sie steht zur Wahl. */
+/**
+ * Die True Form ist freigeschaltet und steht zur Wahl. Neue True Forms gibt es nur ab Gesamtlevel 35
+ * (unlockTrueForm prüft das); früher unter Level 35 freigeschaltete bleiben ihrem Spielstand erhalten.
+ * Nach einer Alpha-Wiedergeburt kehrt eine True Form mit Recht aus dem Vorlauf ab Level 35 von selbst zurück.
+ */
 export function isTrueFormUnlocked(progress: Progress, id: DogId): boolean {
-  return progress.trueForms.includes(id) && isTrueFormLevelReached(progress, id);
+  if (progress.trueForms.includes(id)) return true;
+  return hasTrueFormRight(progress, id) && isTrueFormLevelReached(progress, id);
+}
+
+/** Der Hund hat seine True Form in einem früheren Durchlauf schon freigeschaltet. */
+export function hasTrueFormRight(progress: Progress, id: DogId): boolean {
+  return progress.trueFormRights.includes(id);
 }
 
 /** Hundemarken, die das Freischalten der True Form dieses Hundes kostet. */
@@ -550,7 +630,7 @@ export function hasTagsForTrueForm(progress: Progress, id: DogId): boolean {
  * Liefert null, wenn der Hund fehlt, das Level nicht reicht, die Marken fehlen oder sie schon frei ist.
  */
 export function unlockTrueForm(progress: Progress, id: DogId): Progress | null {
-  if (!progress.owned.includes(id) || progress.trueForms.includes(id)) return null;
+  if (!progress.owned.includes(id) || isTrueFormUnlocked(progress, id) || hasTrueFormRight(progress, id)) return null;
   if (!isTrueFormLevelReached(progress, id) || !hasTagsForTrueForm(progress, id)) return null;
   const cost = trueFormCost(id);
   return {
@@ -669,7 +749,7 @@ export function duplicateXp(id: DogId): number {
 
 /** Ob ein Duplikat noch als Bonus-Level eingelöst werden kann (höchstens +10 und Gesamtlevel 50). */
 export function canRedeemLevel(progress: Progress, id: DogId): boolean {
-  return progress.plusLevels[id] < MAX_PLUS_LEVEL && totalDogLevel(progress, id) < DOG_LEVEL_CAP;
+  return progress.plusLevels[id] < MAX_PLUS_LEVEL && totalDogLevel(progress, id) < dogLevelCap(progress);
 }
 
 /**
@@ -705,24 +785,45 @@ export function isWorldCleared(progress: Progress, world: WorldNumber, star: Sta
   return worldStages(world).every((stage) => cleared.includes(stage.id));
 }
 
+/** Die Alpha-Dimension (Welten 7 bis 12) ist ab Alpha-Prestige 1 offen und bleibt es bei jeder weiteren Wiedergeburt. */
+export function isAlphaDimensionOpen(progress: Progress): boolean {
+  return progress.prestigeLevel >= ALPHA_UNLOCK_PRESTIGE;
+}
+
+/** Ob eine Welt überhaupt betreten werden darf (Alpha-Welten erst ab Prestige 1). */
+export function isWorldAccessible(progress: Progress, world: WorldNumber): boolean {
+  return !isAlphaWorld(world) || isAlphaDimensionOpen(progress);
+}
+
 /** 2★ öffnet sich, wenn alle 5 Stages der Welt auf 1★ geschafft sind, 3★ nach allen 5 auf 2★. */
 export function isStarUnlocked(progress: Progress, world: WorldNumber, star: StarLevel): boolean {
+  if (!isWorldAccessible(progress, world)) return false;
   if (star === 1) return true;
   return isWorldCleared(progress, world, star === 3 ? 2 : 1);
 }
 
 /**
- * Eine Stage ist offen, wenn die Stage davor geschafft ist. Auf 1★ läuft die Kette durch die ganze Kampagne,
- * auf 2★ und 3★ beginnt sie in jeder Welt neu, sobald die Stufe freigeschaltet ist.
+ * Eine Stage ist offen, wenn die Stage davor geschafft ist. Auf 1★ läuft die Kette durch die Erde (1-1 bis 6-5)
+ * und getrennt davon durch die Alpha-Dimension, deren erste Stage ab Prestige 1 sofort offen ist.
+ * Auf 2★ und 3★ beginnt die Kette in jeder Welt neu, sobald die Stufe freigeschaltet ist.
  */
 export function isStageUnlocked(progress: Progress, stageId: StageId, star: StarLevel = 1): boolean {
   const index = STAGES.findIndex((stage) => stage.id === stageId);
   if (index < 0) return false;
   const stage = STAGES[index];
-  if (star === 1) return index === 0 || progress.clearedStages.includes(STAGES[index - 1].id);
+  if (!isWorldAccessible(progress, stage.world)) return false;
+  if (star === 1) {
+    if (index === 0 || isAlphaGate(stage)) return true;
+    return progress.clearedStages.includes(STAGES[index - 1].id);
+  }
   if (!isStarUnlocked(progress, stage.world, star)) return false;
   const previous = worldStages(stage.world).find((entry) => entry.number === stage.number - 1);
   return !previous || clearedAt(progress, star).includes(previous.id);
+}
+
+/** Erste Stage der Alpha-Dimension (7-1): Sie braucht keine Vorgänger-Stage, nur Prestige 1. */
+export function isAlphaGate(stage: Pick<StageDef, 'world' | 'number'>): boolean {
+  return stage.world === ALPHA_FIRST_WORLD && stage.number === 1;
 }
 
 /** Höchste geschaffte Sterne-Stufe einer Stage (0 = noch nicht geschafft). */
@@ -742,6 +843,41 @@ export function starsEarned(progress: Progress, stageId: StageId): 0 | StarLevel
  * der 100%-Schatz-Radar macht aus jedem Sieg einen Gold-Fund.
  * `random` liefert Zahlen in [0, 1) und wird nur für den Schatz-Wurf benutzt.
  */
+/** Pro Verzehnfachung der Gegner-Stärke empfiehlt das Radar so viele Hunde-Level mehr (natürlicher Log). */
+const RECOMMENDED_LEVEL_PER_LOG = 13;
+
+/**
+ * Empfohlenes Durchschnitts-Level des Decks für eine Stage: wächst logarithmisch mit der Gegner-Stärke
+ * (samt New-Game+-Verstärkung), von Level 1 bei 100 % bis zum Level-Cap der Prestige-Stufe.
+ */
+export function recommendedDeckLevel(stage: StageDef, star: StarLevel, prestigeLevel = 0): number {
+  const threat = stageThreat(stage, star, prestigeLevel);
+  const level = Math.ceil(1 + RECOMMENDED_LEVEL_PER_LOG * Math.log(threat));
+  return Math.max(1, Math.min(dogLevelCapFor(prestigeLevel), level));
+}
+
+/** Gegner-Stärke einer Kampagnen-Stage als Faktor: Magnification der Sterne-Stufe mal New-Game+-Verstärkung. */
+export function stageThreat(stage: StageDef, star: StarLevel, prestigeLevel = 0): number {
+  return starMagnification(stage, star) * newGamePlusMultiplier(prestigeLevel);
+}
+
+/** Durchschnittliches Gesamtlevel (gekauft plus Bonus-Level) der Hunde im Deck, auf eine Stelle gerundet. */
+export function deckAverageLevel(progress: Progress, deck: ReadonlyArray<DogId> = progress.deck): number {
+  if (deck.length === 0) return 0;
+  const sum = deck.reduce((total, id) => total + totalDogLevel(progress, id), 0);
+  return Math.round((sum / deck.length) * 10) / 10;
+}
+
+/** XP für einen Stage-Sieg vor Boni: der erste Sieg voll, jede Wiederholung nur noch die Hälfte. */
+export function stageWinXp(stage: StageDef, firstClear: boolean): number {
+  return firstClear ? stage.xpReward : Math.round((stage.xpReward * REWARD_RULES.repeatXpShare) / 5) * 5;
+}
+
+/** Knochen für einen wiederholten Stage-Sieg, mindestens 1. */
+export function repeatBones(stage: StageDef): number {
+  return Math.max(1, Math.round(stage.boneReward * REWARD_RULES.repeatBoneShare));
+}
+
 export function computeBattleReward(
   progress: Progress,
   stage: StageDef,
@@ -759,21 +895,22 @@ export function computeBattleReward(
     const quality = radar ? 3 : rollTreasure(random, false, findChance);
     const previous = progress.treasures[stage.id] ?? null;
     return {
-      xp: scaleXp(progress, stage.xpReward),
-      bones: stage.boneReward + (firstClear ? bonus.firstClearBones : 0),
+      xp: scaleXp(progress, stageWinXp(stage, firstClear)),
+      bones: scaleBones(progress, firstClear ? bonus.firstClearBones : repeatBones(stage)),
       firstClear,
       unlockedDog: null,
       treasure:
         quality === null
           ? null
           : { stage: stage.id, quality, previous, improved: previous === null || quality > previous },
-      dogTags: firstClear ? { ...bonus.firstClearTags } : {},
+      dogTags: firstClear ? stageFirstClearTags(stage, star) : {},
     };
   }
   if (!won) {
     const damageDone = Math.max(0, Math.min(1, 1 - enemyBaseHpRatio));
+    const consolation = stageWinXp(stage, false) * REWARD_RULES.lossXpShare * damageDone;
     return {
-      xp: scaleXp(progress, Math.round((stage.xpReward * 0.3 * damageDone) / 5) * 5),
+      xp: scaleXp(progress, Math.round(consolation / 5) * 5),
       bones: 0,
       firstClear: false,
       unlockedDog: null,
@@ -782,20 +919,19 @@ export function computeBattleReward(
     };
   }
   const firstClear = !progress.clearedStages.includes(stage.id);
-  const factor = firstClear ? 2 : 1;
   const unlock = stage.unlocksDog;
   const quality = radar ? 3 : rollTreasure(random, firstClear, findChance);
   const previous = progress.treasures[stage.id] ?? null;
   return {
-    xp: scaleXp(progress, stage.xpReward * factor),
-    bones: stage.boneReward * factor,
+    xp: scaleXp(progress, stageWinXp(stage, firstClear)),
+    bones: scaleBones(progress, firstClear ? stage.boneReward : repeatBones(stage)),
     firstClear,
     unlockedDog: unlock && !progress.owned.includes(unlock) ? unlock : null,
     treasure:
       quality === null
         ? null
         : { stage: stage.id, quality, previous, improved: previous === null || quality > previous },
-    dogTags: {},
+    dogTags: firstClear ? stageFirstClearTags(stage, 1) : {},
   };
 }
 
@@ -932,7 +1068,7 @@ export function computeArenaResult(
 ): ArenaResult {
   return {
     won,
-    xp: won ? ARENA.winXp : ARENA.lossXp,
+    xp: Math.round((won ? ARENA.winXp : ARENA.lossXp) * prestigeEffects(progress.prestigeUpgrades).xp),
     bones: won ? arenaWinBones(progress.arenaRating, opponentRating) : 0,
     ratingBefore: progress.arenaRating,
     ratingAfter: serverRating ?? nextLocalRating(progress.arenaRating, won, revenge),
@@ -1106,7 +1242,7 @@ export function computeDojoReport(
     previousHighscore: progress.dojoHighscore,
     newRanks,
     xp: scaleXp(progress, rank.xp),
-    bones: (rank.bones + newRanks.reduce((sum, candidate) => sum + candidate.milestoneBones, 0)) * boneFactor,
+    bones: scaleBones(progress, (rank.bones + newRanks.reduce((sum, candidate) => sum + candidate.milestoneBones, 0)) * boneFactor),
     boneFactor,
   };
 }
@@ -1222,13 +1358,17 @@ export function sanitizeProgress(raw: unknown): Progress {
 
   const dojoHighscore = clampInt(data.dojoHighscore, 0, Number.MAX_SAFE_INTEGER, 0);
   const plusLevels = dogRecord((id) => clampInt(rawPlus[id], 0, MAX_PLUS_LEVEL, 0));
+  // Ab v10: Alpha-Prestige; ältere Stände starten auf Prestige 0 ohne Kristalle und Skillbaum-Stufen.
+  const prestigeLevel = sanitizePrestigeLevel(data.prestigeLevel);
+  const levelCap = dogLevelCapFor(prestigeLevel);
+  const rawPrestigeUpgrades = asRecord(data.prestigeUpgrades);
   return {
     xp: clampInt(data.xp, 0, Number.MAX_SAFE_INTEGER, 0),
     // Ältere Stände ohne Knochen bekommen das Startgeschenk nachträglich.
     bones: clampInt(data.bones, 0, Number.MAX_SAFE_INTEGER, START_BONES),
     // Ab v8: Gesamtlevel bis 50 und das Technologie-Labor; neue Technologien starten bei Stufe 0.
     upgrades: {
-      dogs: dogRecord((id) => clampInt(rawDogs[id], 1, DOG_LEVEL_CAP - plusLevels[id], 1)),
+      dogs: dogRecord((id) => clampInt(rawDogs[id], 1, levelCap - plusLevels[id], 1)),
       house: clampInt(rawUpgrades.house, 1, MAX_TECH_LEVEL, 1),
       regen: clampInt(rawUpgrades.regen, 1, MAX_TECH_LEVEL, 1),
       silo: clampInt(rawUpgrades.silo, 0, MAX_TECH_LEVEL, 0),
@@ -1287,6 +1427,85 @@ export function sanitizeProgress(raw: unknown): Progress {
     shrineXp: clampInt(data.shrineXp, 0, Number.MAX_SAFE_INTEGER, 0),
     houseSkins,
     houseSkin: isHouseSkinId(data.houseSkin) && houseSkins.includes(data.houseSkin) ? data.houseSkin : DEFAULT_HOUSE_SKIN,
+    prestigeLevel,
+    alphaCrystals: clampInt(data.alphaCrystals, 0, Number.MAX_SAFE_INTEGER, 0),
+    prestigeUpgrades: prestigeUpgradeRecord((id) => clampInt(rawPrestigeUpgrades[id], 0, PRESTIGE.maxUpgradeLevel, 0)),
+    trueFormRights: Array.isArray(data.trueFormRights)
+      ? owned.filter((id) => (data.trueFormRights as unknown[]).includes(id))
+      : [],
+  };
+}
+
+function prestigeUpgradeRecord(value: (id: PrestigeUpgradeId) => number): PrestigeUpgrades {
+  const record = createPrestigeUpgrades();
+  for (const id of PRESTIGE_UPGRADE_ORDER) record[id] = value(id);
+  return record;
+}
+
+// ---------------------------------------------------------------- Alpha-Prestige
+
+/** Die Alpha-Wiedergeburt ist offen, sobald Stage 6-5 auf 1★ geschafft ist. */
+export function canPrestige(progress: Progress): boolean {
+  return progress.clearedStages.includes(PRESTIGE.unlockStage) && progress.prestigeLevel < PRESTIGE.maxLevel;
+}
+
+/**
+ * Alpha-Kristalle, die eine Wiedergeburt jetzt einbringen würde, aufgeschlüsselt nach Quelle.
+ * Stages der Alpha-Dimension zählen doppelt, der Pharao-Napf (Welt-7-Schätze) legt einen Zuschlag obendrauf.
+ */
+export function prestigeCrystalPreview(progress: Progress): CrystalYield {
+  const alphaCount = (cleared: ReadonlyArray<StageId>) => cleared.filter((id) => isAlphaWorld(getStage(id).world)).length;
+  const alpha1 = alphaCount(progress.clearedStages);
+  const alpha2 = alphaCount(progress.clearedStagesStar2);
+  const alpha3 = alphaCount(progress.clearedStagesStar3);
+  return crystalYield({
+    stagesStar1: progress.clearedStages.length - alpha1,
+    stagesStar2: progress.clearedStagesStar2.length - alpha2,
+    stagesStar3: progress.clearedStagesStar3.length - alpha3,
+    alphaStar1: alpha1,
+    alphaStar2: alpha2,
+    alphaStar3: alpha3,
+    treasures: Object.keys(progress.treasures).length,
+    kennelRank: kennelRank(progress),
+    crystalBonus: computeWorldBonuses(progress.treasures).crystals,
+  });
+}
+
+/**
+ * Alpha-Wiedergeburt: setzt Kampagne (alle Sterne-Stufen), Welt-Schätze, gekaufte Hunde-Level,
+ * das Technologie-Labor und unverbrauchte XP zurück und schreibt die Alpha-Kristalle gut.
+ * Hunde, Bonus-Level, Knochen, Hundemarken, Arena, Dojo, Rudel, Hütten-Aufsätze und -Skins bleiben.
+ * Freigeschaltete True Forms werden zu Rechten, die ab Level 35 von selbst wieder greifen.
+ * Liefert null, solange die Wiedergeburt noch nicht offen ist.
+ */
+export function performPrestige(progress: Progress): Progress | null {
+  if (!canPrestige(progress)) return null;
+  const gained = prestigeCrystalPreview(progress).total;
+  const rights = progress.owned.filter((id) => progress.trueForms.includes(id) || progress.trueFormRights.includes(id));
+  return {
+    ...progress,
+    xp: 0,
+    upgrades: createDefaultUpgrades(),
+    clearedStages: [],
+    clearedStagesStar2: [],
+    clearedStagesStar3: [],
+    treasures: {},
+    trueForms: [],
+    trueFormRights: rights,
+    prestigeLevel: progress.prestigeLevel + 1,
+    alphaCrystals: progress.alphaCrystals + gained,
+  };
+}
+
+/** Kauft die nächste Stufe eines Prestige-Upgrades; null am Maximum oder wenn die Kristalle fehlen. */
+export function buyPrestigeUpgrade(progress: Progress, id: PrestigeUpgradeId): Progress | null {
+  const level = progress.prestigeUpgrades[id];
+  const cost = prestigeUpgradeCost(id, level);
+  if (cost === null || progress.alphaCrystals < cost) return null;
+  return {
+    ...progress,
+    alphaCrystals: progress.alphaCrystals - cost,
+    prestigeUpgrades: { ...progress.prestigeUpgrades, [id]: level + 1 },
   };
 }
 

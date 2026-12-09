@@ -1,11 +1,13 @@
 import { DECK_SIZE, DOG_ORDER } from '../game/config';
-import type { Progress } from '../game/progress';
+import { sanitizePrestigeLevel } from '../game/prestige';
+import { totalDogLevel, type Progress } from '../game/progress';
 import type { DogId } from '../game/types';
-import { supabase } from './supabaseClient';
+import { PRESTIGE_COLUMN, supabase, withPrestigeFallback } from './supabaseClient';
 
 /**
  * Globale Dojo-Bestenliste in der Supabase-Tabelle dojo_leaderboard (siehe supabase/dojo_leaderboard.sql).
- * Ohne Supabase gibt es eine lokale Beispielliste mit KI-Rivalen, in die der eigene Rekord einsortiert wird.
+ * Geschrieben wird nur über die geprüfte Funktion submit_dojo_score (supabase/anticheat_v12.sql), die auch
+ * den Saison-Eintrag übernimmt. Ohne Supabase gibt es eine lokale Beispielliste mit KI-Rivalen.
  */
 
 const TABLE = 'dojo_leaderboard';
@@ -19,6 +21,8 @@ export interface LeaderboardEntry {
   score: number;
   wave: number;
   deck: DogId[];
+  /** Prestige-Stufe für das Abzeichen vor dem Namen, 0 = keins. */
+  prestige: number;
   /** true beim Eintrag des Spielers selbst. */
   own: boolean;
 }
@@ -67,32 +71,48 @@ function requireClient() {
   return supabase;
 }
 
-interface Row {
+export interface Row {
   user_id: string;
   trainer_name: string;
   score: number;
   wave_reached: number;
   deck_snapshot: unknown;
+  /** Fehlt, solange prestige_v10.sql auf dem Server noch nicht lief. */
+  prestige_level?: number;
 }
 
-/** Lädt die Top 50 und den eigenen Platz (falls angemeldet). */
-export async function fetchLeaderboard(userId: string | null): Promise<LeaderboardData> {
-  const client = requireClient();
-  const { data, error } = await client
-    .from(TABLE)
-    .select('user_id, trainer_name, score, wave_reached, deck_snapshot')
-    .order('score', { ascending: false })
-    .order('updated_at', { ascending: true })
-    .limit(LEADERBOARD_SIZE);
-  if (error) throw error;
-  const entries = ((data ?? []) as Row[]).map((row, index) => ({
+/** Spalten einer Ranglisten-Zeile, mit oder ohne Prestige-Stufe. */
+export function boardColumns(withPrestige: boolean): string {
+  const base = 'user_id, trainer_name, score, wave_reached, deck_snapshot';
+  return withPrestige ? `${base}, ${PRESTIGE_COLUMN}` : base;
+}
+
+/** Ranglisten-Zeilen der Datenbank als Einträge mit Platz. */
+export function toBoardEntries(rows: ReadonlyArray<Row>, userId: string | null): LeaderboardEntry[] {
+  return rows.map((row, index) => ({
     rank: index + 1,
     name: row.trainer_name,
     score: row.score,
     wave: row.wave_reached,
     deck: sanitizeDeck(row.deck_snapshot),
+    prestige: sanitizePrestigeLevel(row.prestige_level),
     own: row.user_id === userId,
   }));
+}
+
+/** Lädt die Top 50 und den eigenen Platz (falls angemeldet). */
+export async function fetchLeaderboard(userId: string | null): Promise<LeaderboardData> {
+  const client = requireClient();
+  const { data, error } = await withPrestigeFallback((withPrestige) =>
+    client
+      .from(TABLE)
+      .select(boardColumns(withPrestige))
+      .order('score', { ascending: false })
+      .order('updated_at', { ascending: true })
+      .limit(LEADERBOARD_SIZE),
+  );
+  if (error) throw error;
+  const entries = toBoardEntries((data ?? []) as unknown as Row[], userId);
 
   let own: OwnStanding | null = null;
   const listed = entries.find((entry) => entry.own);
@@ -118,24 +138,64 @@ export async function fetchOwnScore(userId: string): Promise<number | null> {
   return data ? (data as { score: number }).score : null;
 }
 
+/** Wartezeit des Servers zwischen zwei Einreichungen (Rate-Limit in submit_dojo_score). */
+export const SUBMIT_COOLDOWN_MS = 45_000;
+
+/** Ein Dojo-Durchgang zum Einreichen. */
+export interface ScoreSubmission {
+  name: string;
+  run: BestRun;
+  /** Laufende Saison-Woche wie '2026-W50'; null = nur Allzeit-Liste. */
+  seasonId: string | null;
+  /** Deck-Stärke: Summe der Gesamtlevel der Deck-Hunde. */
+  deckLevel: number;
+  prestige: number;
+}
+
+export type SubmitResult =
+  | { status: 'saved'; bestImproved: boolean; seasonImproved: boolean }
+  /** Letzte Einreichung liegt weniger als 45 Sekunden zurück. */
+  | { status: 'rate_limited' }
+  /** Der Server hält den Wert für unplausibel. */
+  | { status: 'rejected' }
+  /** Ältere Rekorde ohne Wellenangabe lassen sich serverseitig nicht prüfen und werden nicht eingereicht. */
+  | { status: 'skipped' };
+
+/** Deck-Stärke für die Plausibilitätsprüfung: Summe der Gesamtlevel (Level + Bonus-Level) der Deck-Hunde. */
+export function deckLevelSum(progress: Progress, deck: ReadonlyArray<DogId>): number {
+  return [...new Set(deck)].slice(0, DECK_SIZE).reduce((sum, id) => sum + totalDogLevel(progress, id), 0);
+}
+
 /**
- * Schreibt Zwinger-Name und Rekord-Durchgang. Ein schlechterer Wert als der gespeicherte wird vom
- * Server ignoriert (der Name wird trotzdem übernommen), daher ist der Aufruf jederzeit gefahrlos.
+ * Reicht einen Durchgang über die geprüfte Server-Funktion ein. Ein schlechterer Wert als der gespeicherte
+ * ändert nichts (der Zwinger-Name wird trotzdem übernommen). Wirft nur bei Netzwerk- oder Serverfehlern.
  */
-export async function submitDojoScore(userId: string, name: string, run: BestRun): Promise<void> {
-  const { error } = await requireClient()
-    .from(TABLE)
-    .upsert(
-      {
-        user_id: userId,
-        trainer_name: name,
-        score: Math.max(0, Math.min(10_000_000, Math.floor(run.score))),
-        wave_reached: Math.max(0, Math.min(1000, Math.floor(run.wave))),
-        deck_snapshot: run.deck.slice(0, DECK_SIZE),
-      },
-      { onConflict: 'user_id' },
-    );
-  if (error) throw error;
+export async function submitDojoScore(submission: ScoreSubmission): Promise<SubmitResult> {
+  const wave = Math.floor(submission.run.wave);
+  if (wave < 1) return { status: 'skipped' };
+  const { data, error } = await requireClient().rpc('submit_dojo_score', {
+    p_trainer_name: submission.name,
+    p_score: Math.max(0, Math.floor(submission.run.score)),
+    p_wave_reached: wave,
+    p_deck_snapshot: submission.run.deck.slice(0, DECK_SIZE),
+    p_season_id: submission.seasonId,
+    p_user_rank: Math.max(0, Math.floor(submission.deckLevel)),
+    p_prestige_level: sanitizePrestigeLevel(submission.prestige),
+  });
+  if (error) {
+    if (error.message.includes('Too many submissions')) return { status: 'rate_limited' };
+    if (error.message.includes('plausibility check')) return { status: 'rejected' };
+    throw error;
+  }
+  const result = (data ?? {}) as {
+    best_improved?: boolean;
+    season_improved?: boolean;
+  };
+  return {
+    status: 'saved',
+    bestImproved: result.best_improved === true,
+    seasonImproved: result.season_improved === true,
+  };
 }
 
 // ---------------------------------------------------------------- Offline: KI-Rivalen
@@ -145,28 +205,30 @@ interface Rival {
   score: number;
   wave: number;
   deck: DogId[];
+  /** Prestige-Stufe des Rivalen, 0 = keine. */
+  prestige: number;
 }
 
 /** Beispiel-Rivalen für den Gast-Modus ohne Server; die Werte decken Anfänger bis Profis ab. */
 export const AI_RIVALS: ReadonlyArray<Rival> = [
-  { name: 'Meister Wuffel', score: 812_400, wave: 27, deck: ['dackel', 'chihuahua', 'pudel', 'husky', 'cerberus'] },
-  { name: 'Rudel Nordwind', score: 655_900, wave: 25, deck: ['dackel', 'chihuahua', 'windhund', 'husky', 'cerberus'] },
-  { name: 'Bellissima', score: 498_250, wave: 23, deck: ['mops', 'shiba', 'pudel', 'dalmatiner', 'cerberus'] },
-  { name: 'Knochenbrecher', score: 371_600, wave: 21, deck: ['dackel', 'chihuahua', 'windhund', 'bernhardiner', 'cerberus'] },
-  { name: 'Zwinger Eichhof', score: 286_300, wave: 20, deck: ['dackel', 'shiba', 'pudel', 'dalmatiner', 'husky'] },
-  { name: 'Pfotenpower', score: 214_750, wave: 18, deck: ['dackel', 'chihuahua', 'mops', 'pudel', 'husky'] },
-  { name: 'Die Schnauzen', score: 158_100, wave: 17, deck: ['dackel', 'mops', 'windhund', 'pudel', 'dalmatiner'] },
-  { name: 'Wau-Akademie', score: 117_900, wave: 15, deck: ['dackel', 'chihuahua', 'windhund', 'pudel', 'shiba'] },
-  { name: 'Leckerli-Lutz', score: 86_400, wave: 14, deck: ['dackel', 'chihuahua', 'mops', 'windhund', 'pudel'] },
-  { name: 'Team Gassi', score: 63_250, wave: 12, deck: ['dackel', 'mops', 'windhund', 'bernhardiner', 'shiba'] },
-  { name: 'Schwanzwedler', score: 47_800, wave: 11, deck: ['dackel', 'chihuahua', 'mops', 'windhund'] },
-  { name: 'Hütte 42', score: 35_150, wave: 10, deck: ['dackel', 'mops', 'windhund', 'pudel'] },
-  { name: 'Frau Fiffi', score: 26_600, wave: 8, deck: ['dackel', 'mops', 'windhund', 'chihuahua'] },
-  { name: 'Kläffer-Klub', score: 19_400, wave: 7, deck: ['dackel', 'mops', 'windhund'] },
-  { name: 'Sabberbacke', score: 13_900, wave: 6, deck: ['dackel', 'mops', 'windhund'] },
-  { name: 'Welpenschule B', score: 9_350, wave: 5, deck: ['dackel', 'mops', 'windhund'] },
-  { name: 'Struppi', score: 6_100, wave: 4, deck: ['dackel', 'mops'] },
-  { name: 'Bello Junior', score: 3_700, wave: 3, deck: ['dackel', 'mops'] },
+  { name: 'Meister Wuffel', score: 812_400, wave: 27, deck: ['dackel', 'chihuahua', 'pudel', 'husky', 'cerberus'], prestige: 6 },
+  { name: 'Rudel Nordwind', score: 655_900, wave: 25, deck: ['dackel', 'chihuahua', 'windhund', 'husky', 'cerberus'], prestige: 3 },
+  { name: 'Bellissima', score: 498_250, wave: 23, deck: ['mops', 'shiba', 'pudel', 'dalmatiner', 'cerberus'], prestige: 2 },
+  { name: 'Knochenbrecher', score: 371_600, wave: 21, deck: ['dackel', 'chihuahua', 'windhund', 'bernhardiner', 'cerberus'], prestige: 1 },
+  { name: 'Zwinger Eichhof', score: 286_300, wave: 20, deck: ['dackel', 'shiba', 'pudel', 'dalmatiner', 'husky'], prestige: 1 },
+  { name: 'Pfotenpower', score: 214_750, wave: 18, deck: ['dackel', 'chihuahua', 'mops', 'pudel', 'husky'], prestige: 0 },
+  { name: 'Die Schnauzen', score: 158_100, wave: 17, deck: ['dackel', 'mops', 'windhund', 'pudel', 'dalmatiner'], prestige: 0 },
+  { name: 'Wau-Akademie', score: 117_900, wave: 15, deck: ['dackel', 'chihuahua', 'windhund', 'pudel', 'shiba'], prestige: 0 },
+  { name: 'Leckerli-Lutz', score: 86_400, wave: 14, deck: ['dackel', 'chihuahua', 'mops', 'windhund', 'pudel'], prestige: 0 },
+  { name: 'Team Gassi', score: 63_250, wave: 12, deck: ['dackel', 'mops', 'windhund', 'bernhardiner', 'shiba'], prestige: 0 },
+  { name: 'Schwanzwedler', score: 47_800, wave: 11, deck: ['dackel', 'chihuahua', 'mops', 'windhund'], prestige: 0 },
+  { name: 'Hütte 42', score: 35_150, wave: 10, deck: ['dackel', 'mops', 'windhund', 'pudel'], prestige: 0 },
+  { name: 'Frau Fiffi', score: 26_600, wave: 8, deck: ['dackel', 'mops', 'windhund', 'chihuahua'], prestige: 0 },
+  { name: 'Kläffer-Klub', score: 19_400, wave: 7, deck: ['dackel', 'mops', 'windhund'], prestige: 0 },
+  { name: 'Sabberbacke', score: 13_900, wave: 6, deck: ['dackel', 'mops', 'windhund'], prestige: 0 },
+  { name: 'Welpenschule B', score: 9_350, wave: 5, deck: ['dackel', 'mops', 'windhund'], prestige: 0 },
+  { name: 'Struppi', score: 6_100, wave: 4, deck: ['dackel', 'mops'], prestige: 0 },
+  { name: 'Bello Junior', score: 3_700, wave: 3, deck: ['dackel', 'mops'], prestige: 0 },
 ];
 
 /** Name, unter dem der Spieler offline in der Beispielliste steht. */
@@ -177,8 +239,20 @@ export function displayName(progress: Progress): string {
 /** Lokale Beispielliste: KI-Rivalen plus der eigene Rekord, nach Punkten sortiert. */
 export function offlineLeaderboard(progress: Progress): LeaderboardData {
   const best = bestDojoRun(progress);
-  const pool: Array<Rival & { own: boolean }> = AI_RIVALS.map((rival) => ({ ...rival, own: false }));
-  if (best) pool.push({ name: displayName(progress), score: best.score, wave: best.wave, deck: best.deck, own: true });
+  const pool: Array<Rival & { own: boolean }> = AI_RIVALS.map((rival) => ({
+    ...rival,
+    own: false,
+  }));
+  if (best) {
+    pool.push({
+      name: displayName(progress),
+      score: best.score,
+      wave: best.wave,
+      deck: best.deck,
+      prestige: progress.prestigeLevel,
+      own: true,
+    });
+  }
   // Bei Gleichstand steht der Rivale vorn, er war zuerst da.
   pool.sort((a, b) => b.score - a.score || Number(a.own) - Number(b.own));
   const entries = pool.slice(0, LEADERBOARD_SIZE).map((entry, index) => ({ ...entry, rank: index + 1 }));

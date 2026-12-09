@@ -1,3 +1,4 @@
+import { PrestigeBadge } from './PrestigeBadge';
 import { useEffect, useState } from 'react';
 import { DOG_TAG_INFO, DOG_TAG_ORDER } from '../game/config';
 import { canClaimSeason, seasonRecordFor, type Progress } from '../game/progress';
@@ -52,7 +53,7 @@ export async function resolveSeasonRank(
       // Server nicht erreichbar: lokale Liste.
     }
   }
-  const board = offlineSeasonBoard(season, seasonRecordFor(progress, season), progress.kennelName || 'Du');
+  const board = offlineSeasonBoard(season, seasonRecordFor(progress, season), progress.kennelName || 'Du', progress.prestigeLevel);
   return board.own?.rank ?? Number.MAX_SAFE_INTEGER;
 }
 
@@ -91,13 +92,14 @@ export function SeasonScreen({ progress, account, online, onPrepare, onClaim, on
   const rule = seasonRule(now);
   const record = seasonRecordFor(progress, season);
   const ownName = progress.kennelName || 'Du';
+  const ownPrestige = progress.prestigeLevel;
 
   // Saison-Rangliste: online vom Server, sonst lokal mit KI-Rivalen.
   useEffect(() => {
     let active = true;
     setBoardError(false);
     if (!online) {
-      setBoard(offlineSeasonBoard(season, record, ownName));
+      setBoard(offlineSeasonBoard(season, record, ownName, ownPrestige));
       return;
     }
     void fetchSeasonBoard(season, userId)
@@ -105,12 +107,12 @@ export function SeasonScreen({ progress, account, online, onPrepare, onClaim, on
       .catch(() => {
         if (!active) return;
         setBoardError(true);
-        setBoard(offlineSeasonBoard(season, record, ownName));
+        setBoard(offlineSeasonBoard(season, record, ownName, ownPrestige));
       });
     return () => {
       active = false;
     };
-  }, [online, season, userId, record, ownName]);
+  }, [online, season, userId, record, ownName, ownPrestige]);
 
   // Offene Belohnung aus einer vergangenen Woche ermitteln.
   const pending = pendingSeasons(progress, now)[0] ?? null;
@@ -233,7 +235,10 @@ export function SeasonScreen({ progress, account, online, onPrepare, onClaim, on
                   }`}
                 >
                   <span className="w-6 text-right font-black">{entry.rank}.</span>
-                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    <PrestigeBadge level={entry.prestige} />
+                    {entry.name}
+                  </span>
                   <span className="flex shrink-0">
                     {entry.deck.map((id) => (
                       <UnitIcon key={id} kind={id} className="h-5 w-auto" />

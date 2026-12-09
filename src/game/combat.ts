@@ -24,10 +24,11 @@ function sharesTrait(traits: Trait[], others: Trait[]): boolean {
   return traits.some((trait) => others.includes(trait));
 }
 
-function critChance(def: UnitDef): number {
+/** Krit-Chance einer Einheit; `bonus` (Quanten-Chip) wirkt nur, wenn sie überhaupt CRIT hat. */
+function critChance(def: UnitDef, bonus = 0): number {
   let chance = 0;
   for (const ability of def.abilities) if (ability.type === 'CRIT') chance = Math.max(chance, ability.chance);
-  return chance;
+  return chance > 0 ? Math.min(1, chance + Math.max(0, bonus)) : 0;
 }
 
 /** Schadens-Multiplikator des Angreifers gegen die Attribute des Ziels. */
@@ -60,6 +61,7 @@ function defenseMultiplier(attacker: UnitDef, target: UnitDef): number {
  * Berechnet einen Treffer zwischen zwei Einheiten.
  * ARMORED-Ziele nehmen ohne Krit exakt 1 Schaden; ein Krit durchbricht die Panzerung.
  * `random` liefert Zahlen in [0, 1) und wird nur für den Krit-Wurf benutzt.
+ * `critBonus` erhöht die Krit-Chance von Einheiten, die schon CRIT haben (Quanten-Chip).
  */
 export function resolveHit(
   attacker: UnitDef,
@@ -67,8 +69,9 @@ export function resolveHit(
   target: UnitDef,
   random: () => number,
   critMultiplier: number = CRIT_MULTIPLIER,
+  critBonus = 0,
 ): HitResult {
-  const chance = critChance(attacker);
+  const chance = critChance(attacker, critBonus);
   const crit = chance > 0 && random() < chance;
 
   if (target.traits.includes('ARMORED') && !crit) return { amount: 1, kind: 'blocked' };
@@ -137,6 +140,60 @@ export function isStatusImmune(def: UnitDef): boolean {
   return def.abilities.some((ability) => ability.type === 'STATUS_IMMUNE');
 }
 
+/** Die Einheit nimmt keinen Schaden und ignoriert alle Effekte (Sensenmann-Kater). */
+export function isUntouchable(def: UnitDef): boolean {
+  return def.abilities.some((ability) => ability.type === 'UNTOUCHABLE');
+}
+
+/** Zusätzliche Reichweite der Fern-Druckwelle hinter der eigentlichen Angriffsreichweite; 0 = keine. */
+export function omniReach(def: UnitDef): number {
+  for (const ability of def.abilities) if (ability.type === 'OMNI_STRIKE') return Math.max(0, ability.reach);
+  return 0;
+}
+
+/** Anteil der maximalen HP, den ein Treffer zusätzlich als Gift abzieht; 0 = kein Gift. */
+export function toxicShare(def: UnitDef): number {
+  for (const ability of def.abilities) if (ability.type === 'TOXIC') return Math.min(1, Math.max(0, ability.share));
+  return 0;
+}
+
+/** Gift-Schaden eines Treffers: Anteil der maximalen HP, mindestens 1; Status-Immune bleiben verschont. */
+export function toxicDamage(attacker: UnitDef, target: UnitDef, targetMaxHp: number): number {
+  const share = toxicShare(attacker);
+  if (share <= 0 || isStatusImmune(target) || isUntouchable(target)) return 0;
+  return Math.max(1, Math.round(targetMaxHp * share));
+}
+
+/** Rückstoß-Distanz, die jeder Treffer dieser Einheit verursacht; 0 = kein Rückstoß. */
+export function pushbackDistance(def: UnitDef): number {
+  for (const ability of def.abilities) if (ability.type === 'PUSHBACK') return Math.max(0, ability.distance);
+  return 0;
+}
+
+/** Wiederauferstehung der Einheit (Mumien-Kater) oder null. */
+export function reviveAbility(def: UnitDef): { delay: number; share: number } | null {
+  for (const ability of def.abilities) {
+    if (ability.type === 'REVIVE') return { delay: Math.max(0, ability.delay), share: Math.min(1, Math.max(0, ability.share)) };
+  }
+  return null;
+}
+
+/** Heil-Aura der Einheit (Seraph-Erzengel-Kater) oder null. */
+export function healAura(def: UnitDef): { interval: number; radius: number; share: number } | null {
+  for (const ability of def.abilities) {
+    if (ability.type === 'HEAL_AURA') {
+      return { interval: Math.max(0.5, ability.interval), radius: Math.max(0, ability.radius), share: Math.min(1, Math.max(0, ability.share)) };
+    }
+  }
+  return null;
+}
+
+/** Anteil der Max-HP, den sich die Einheit bei jedem Knockback zurückholt; 0 = keine Heilung. */
+export function knockbackHealShare(def: UnitDef): number {
+  for (const ability of def.abilities) if (ability.type === 'KNOCKBACK_HEAL') return Math.min(1, Math.max(0, ability.share));
+  return 0;
+}
+
 /** Jeder wievielte Treffer verfehlt die Einheit; 0 = weicht nie aus. */
 export function evadeEvery(def: UnitDef): number {
   for (const ability of def.abilities) if (ability.type === 'EVADE') return Math.max(2, Math.floor(ability.every));
@@ -171,6 +228,20 @@ export function describeAbility(ability: Ability): string {
     case 'KNOCKBACK_IMMUNE':
       return 'Immun gegen Rückstoß und Schubsen';
     case 'STATUS_IMMUNE':
-      return 'Immun gegen alle Statuseffekte (Verlangsamen, Einfrieren, Rückstoß)';
+      return 'Immun gegen alle Statuseffekte (Verlangsamen, Einfrieren, Rückstoß, Gift)';
+    case 'OMNI_STRIKE':
+      return `Fern-Druckwelle: trifft bis ${ability.reach} Einheiten hinter der Reichweite`;
+    case 'TOXIC':
+      return `Gift: jeder Treffer kostet zusätzlich ${Math.round(ability.share * 100)} % der maximalen HP`;
+    case 'PUSHBACK':
+      return 'Stößt jeden getroffenen Hund zurück';
+    case 'UNTOUCHABLE':
+      return 'Unbesiegbar: nimmt keinerlei Schaden';
+    case 'REVIVE':
+      return `Steht einmal nach ${String(ability.delay).replace('.', ',')} s mit ${Math.round(ability.share * 100)} % HP wieder auf`;
+    case 'HEAL_AURA':
+      return `Heilt alle ${ability.interval} s alle Verbündeten im Umkreis ${ability.radius} um ${Math.round(ability.share * 100)} % ihrer Max-HP`;
+    case 'KNOCKBACK_HEAL':
+      return `Heilt sich bei jedem Knockback um ${Math.round(ability.share * 100)} % der Max-HP`;
   }
 }

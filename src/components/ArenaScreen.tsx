@@ -1,3 +1,4 @@
+import { PrestigeBadge } from './PrestigeBadge';
 import { useCallback, useEffect, useState } from 'react';
 import { DECK_SIZE, getDogDef } from '../game/config';
 import { ARENA, aiOpponents, isRevengeOpen, type ArenaDefenseEntry, type ArenaOpponent, type DefenseLogEntry } from '../game/arena';
@@ -228,7 +229,7 @@ export function ArenaScreen({
     setUploading(true);
     setUploadMessage(null);
     try {
-      const rating = await saveDefense(userId, progress.kennelName, snapshot);
+      const rating = await saveDefense(userId, progress.kennelName, snapshot, progress.prestigeLevel);
       onRatingSynced(rating);
       setHasOnlineTeam(true);
       setUploadMessage('Verteidigung gespeichert. Andere Spieler können dich jetzt herausfordern.');
@@ -464,7 +465,10 @@ export function ArenaScreen({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="text-base font-black leading-tight">{opponent.name}</div>
+                      <div className="text-base font-black leading-tight">
+                        <PrestigeBadge level={opponent.prestige ?? 0} />
+                        {opponent.name}
+                      </div>
                       <div className="text-xs font-bold text-stone-600">
                         {opponent.ai ? '🤖 KI-Rudel' : '🐾 Spieler'} · 🏆 {opponent.rating}
                       </div>
@@ -505,7 +509,10 @@ export function ArenaScreen({
                 className={`flex items-center gap-2 rounded-lg px-2 py-0.5 text-sm font-bold ${entry.own ? 'bg-yellow-200' : 'bg-stone-100'}`}
               >
                 <span className="w-6 text-right font-black">{entry.rank}.</span>
-                <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                <span className="min-w-0 flex-1 truncate">
+                  <PrestigeBadge level={entry.prestige} />
+                  {entry.name}
+                </span>
                 <span className="font-black tabular-nums">{entry.rating}</span>
               </li>
             ))}

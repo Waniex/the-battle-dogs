@@ -1,11 +1,13 @@
 import { TRAIT_INFO } from './combat';
 import { ELITE, WORLD } from './config';
-import { DEATH_FADE_DURATION, GameEngine } from './GameEngine';
-import { SPRITE_HEIGHT, drawSprite } from './sprites';
+import { DogRenderer, isDogKind, unitFrame, withUnitTransform } from '../engine/DogRenderer';
+import { GameEngine } from './GameEngine';
+import { drawSprite } from './sprites';
 import { STAGES, type StageTheme } from '../data/stages';
 import { SNIPER } from './boosters';
+import { drawAlphaBackdrop, drawAlphaFloor, isAlphaSkyline } from './alphaBackdrops';
 import { DEFAULT_HOUSE_SKIN, type HouseSkinId } from './houseSkins';
-import type { AttachmentId, Base, Effect, GameEvent, MortarShell, Shockwave, Unit } from './types';
+import type { AttachmentId, Base, DogId, Effect, GameEvent, MortarShell, Shockwave, Unit } from './types';
 
 const OUTLINE = '#2b2118';
 
@@ -221,7 +223,12 @@ export class Renderer {
     ctx.fillRect(0, 0, width, groundY + 20);
 
     // Die Endgame-Welten haben eigene Szenen statt Wolken, Hügeln und Gartenzaun.
-    switch (this.theme.skyline) {
+    const skyline = this.theme.skyline;
+    if (isAlphaSkyline(skyline)) {
+      drawAlphaBackdrop(ctx, skyline, this.theme, this.time, (factor, draw) => this.layer(camX, camY, factor, draw));
+      return;
+    }
+    switch (skyline) {
       case 'lab':
         this.drawLabBackdrop(camX, camY);
         return;
@@ -1149,7 +1156,8 @@ export class Renderer {
     ctx.fillRect(-BLEED, groundY - 10, width + BLEED * 2, 22);
     ctx.fillStyle = this.theme.dirt;
     ctx.fillRect(-BLEED, groundY + 12, width + BLEED * 2, height - groundY - 12 + BLEED);
-    switch (this.theme.skyline) {
+    const skyline = this.theme.skyline;
+    switch (skyline) {
       case 'lab':
         this.drawLabFloor();
         break;
@@ -1160,7 +1168,8 @@ export class Renderer {
         this.drawRegolithFloor();
         break;
       default:
-        this.drawGrassFloor();
+        if (isAlphaSkyline(skyline)) drawAlphaFloor(ctx, skyline, this.theme, this.time);
+        else this.drawGrassFloor();
     }
 
     // Pfotenspur quer über die Lane
@@ -2322,123 +2331,47 @@ export class Renderer {
   // ---------------------------------------------------------------- Einheiten
 
   /**
-   * Vier Animationsphasen:
-   * WALK – Squash & Stretch im Schritttakt (Beine, Ohren und Schwanz bewegt drawSprite),
-   * WINDUP – zurücklehnen, ducken und aufleuchten, ATTACK – nach vorn schnellen und strecken,
-   * KNOCKBACK – Rückwärtssalto entlang der Wurfparabel mit kreisenden Sternchen.
+   * Eine Einheit mit Schatten, Status-Ringen und Overlays. Bewegungszustände (WALK, WINDUP, ATTACK, KNOCKBACK)
+   * und Transformation kommen aus dem DogRenderer; Hunde zeichnet er auch selbst, Gegner kommen aus drawSprite.
    */
   private drawUnit(unit: Unit): void {
     const ctx = this.ctx;
-    const facing = unit.side === 'dog' ? 1 : -1;
-    const groundY = WORLD.groundY + 8 + unit.depth;
-    // Elite-Gegner werden größer gezeichnet; die Kampflogik bleibt davon unberührt.
-    const size = unit.elite ? ELITE.drawScale : 1;
-    const height = SPRITE_HEIGHT[unit.kind] * size;
-    // Fliegende Gegner schweben mit leichtem Auf und Ab über dem Boden.
-    const hover = unit.def.hoverHeight ? unit.def.hoverHeight + Math.sin(unit.animTime * 4) * 4 : 0;
-    const liftY = unit.y + hover;
-    const frozen = unit.freezeTimer > 0 && unit.hp > 0;
-
-    let offsetX = 0;
-    let rotation = 0;
-    let bob = 0;
-    let alpha = 1;
-    let scaleX = 1;
-    let scaleY = 1;
-    let glow = 0;
-    let somersault = false;
-
-    if (unit.state === 'walk' && !frozen) {
-      const stride = unit.animTime * (unit.def.speed > 100 ? 18 : 10);
-      bob = Math.abs(Math.sin(stride)) * 3;
-      rotation = Math.sin(stride) * 0.045;
-      // Beim Aufsetzen gestaucht, in der Luft gestreckt
-      const squash = Math.cos(stride * 2) * 0.06;
-      scaleY = 1 - squash;
-      scaleX = 1 + squash * 0.8;
-    } else if (unit.state === 'attack') {
-      const windup = unit.def.attackWindup;
-      if (unit.stateTime < windup) {
-        const k = unit.stateTime / windup;
-        offsetX = -10 * k;
-        rotation = -0.24 * k;
-        scaleY = 1 - 0.08 * k;
-        scaleX = 1 + 0.07 * k;
-        glow = k;
-      } else {
-        const k = Math.max(0, 1 - (unit.stateTime - windup) / 0.18);
-        offsetX = 16 * k;
-        rotation = 0.2 * k;
-        scaleX = 1 + 0.14 * k;
-        scaleY = 1 - 0.06 * k;
-      }
-    } else if (unit.state === 'knockback') {
-      const t = Math.min(1, unit.stateTime / unit.kbDuration);
-      if (unit.kbHeight >= 30) {
-        // Voller Rückwärtssalto entlang der Parabel
-        rotation = -t * Math.PI * 2;
-        somersault = true;
-      } else {
-        rotation = -Math.sin(t * Math.PI) * 0.5;
-      }
-      const stretch = Math.sin(t * Math.PI) * 0.08;
-      scaleY = 1 + stretch;
-      scaleX = 1 - stretch;
-    } else if (unit.state === 'dead') {
-      alpha = Math.max(0, 1 - unit.stateTime / DEATH_FADE_DURATION);
-      rotation = -1.4;
-    }
+    const frame = unitFrame(unit);
+    const { groundY, liftY, height, frozen, motion } = frame;
+    const somersault = motion.somersault;
 
     // Schatten
     ctx.beginPath();
     ctx.ellipse(unit.x, groundY + 1, unit.def.radius * Math.max(0.4, 1 - liftY / 120), 4, 0, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(0,0,0,${0.22 * alpha})`;
+    ctx.fillStyle = `rgba(0,0,0,${0.22 * motion.alpha})`;
     ctx.fill();
 
     // Verlangsamung: violette Ringe unter den Füßen (hinter der Figur)
     if (unit.hp > 0 && unit.slowTimer > 0 && !frozen) this.drawSlowRings(unit, groundY, false);
 
     const armored = unit.def.traits.includes('ARMORED');
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(unit.x, groundY - liftY - bob);
-    ctx.scale(facing, 1);
-    ctx.translate(offsetX, 0);
-    if (somersault) {
-      // Salto um die Körpermitte statt um die Füße
-      ctx.translate(0, -height / 2);
-      ctx.rotate(rotation);
-      ctx.translate(0, height / 2);
+    const overlay = () => {
+      if (unit.hp > 0 && unit.weakenTimer > 0) this.drawCatnipDaze(unit, groundY - liftY - height);
+    };
+    const kind = unit.kind;
+    if (isDogKind(kind)) {
+      DogRenderer.render(ctx, unit as Unit & { kind: DogId }, this.time, frame, overlay);
     } else {
-      ctx.rotate(rotation);
+      withUnitTransform(ctx, unit, frame, this.time, () => {
+        drawSprite(ctx, kind, {
+          time: unit.animTime,
+          moving: motion.state === 'WALK',
+        });
+        overlay();
+      });
     }
-    ctx.scale(scaleX * size, scaleY * size);
-    if (glow > 0.15) {
-      ctx.shadowColor = unit.side === 'dog' ? `rgba(255,236,153,${glow})` : `rgba(255,120,120,${glow})`;
-      ctx.shadowBlur = 18 * glow;
-    } else if (unit.elite && unit.hp > 0) {
-      // Goldener Schimmer um Elite-Gegner
-      ctx.shadowColor = `rgba(255,212,59,${0.6 + Math.sin(this.time * 5) * 0.3})`;
-      ctx.shadowBlur = 16;
-    }
-    const filters: string[] = [];
-    if (unit.hurtFlash > 0) filters.push(armored ? 'grayscale(0.7) brightness(2.6)' : 'brightness(2.2)');
-    if (frozen) filters.push('saturate(0.5) hue-rotate(-20deg)');
-    if (filters.length > 0) ctx.filter = filters.join(' ');
-    drawSprite(ctx, unit.kind, {
-      time: unit.animTime,
-      moving: unit.state === 'walk' && !frozen,
-      evolved: unit.def.evolved === true,
-      trueForm: unit.def.trueForm === true,
-    });
-    if (unit.hp > 0 && unit.weakenTimer > 0) this.drawCatnipDaze(unit, groundY - liftY - height);
-    ctx.restore();
 
     // Panzerung: metallischer Glanzstreifen, solange der Treffer-Blitz anhält
     if (armored && unit.hurtFlash > 0 && unit.hp > 0) this.drawMetalGlint(unit, groundY - liftY, height);
 
     if (unit.hp > 0 && unit.slowTimer > 0 && !frozen) this.drawSlowRings(unit, groundY, true);
     if (frozen) this.drawIceBlock(unit, groundY - liftY, height);
+    if (unit.state === 'reviving') this.drawMummyWrap(unit, groundY, height);
     if (somersault && unit.hp > 0) this.drawDizzyStars(unit.x, groundY - liftY - height - 8, unit.stateTime);
 
     // Attribut-Marker: farbige Rauten über jedem Gegner
@@ -2473,6 +2406,86 @@ export class Renderer {
   }
 
   /** Katzenminze-Rausch: grüne Blättchen kreisen über dem Kopf eines geschwächten Gegners. */
+  /**
+   * Mumien-Kater beim Wiederaufstehen: Bandagen wickeln sich Bahn für Bahn um den liegenden Körper,
+   * lose Binden kreisen herum, und kurz vor dem Aufstehen glüht der Kokon golden auf.
+   */
+  private drawMummyWrap(unit: Unit, groundY: number, spriteHeight: number): void {
+    const ctx = this.ctx;
+    const total = unit.stateTime + unit.reviveTimer;
+    const progress = total > 0 ? Math.min(1, unit.stateTime / total) : 1;
+    const length = spriteHeight * 0.9 * (unit.elite ? ELITE.drawScale : 1);
+    const thickness = length * 0.32;
+    const cx = unit.x;
+    const cy = groundY - thickness * 0.55;
+    const wiggle = Math.sin(this.time * 18) * (progress > 0.8 ? 2 : 0.6);
+
+    ctx.save();
+    ctx.translate(cx + wiggle, cy);
+    // Kokon, der sich mit dem Fortschritt füllt
+    ctx.beginPath();
+    ctx.ellipse(0, 0, length / 2, thickness / 2, 0, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(236,224,196,${0.35 + progress * 0.55})`;
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = OUTLINE;
+    ctx.stroke();
+    ctx.save();
+    ctx.clip();
+    const wraps = 9;
+    const done = Math.floor(progress * wraps);
+    ctx.lineWidth = 3;
+    for (let i = 0; i <= done && i < wraps; i++) {
+      const x = -length / 2 + (i + 0.5) * (length / wraps);
+      const partial = i < done ? 1 : progress * wraps - done;
+      ctx.strokeStyle = i % 2 === 0 ? '#c9b78d' : '#f8f0dc';
+      ctx.beginPath();
+      ctx.moveTo(x - 6, -thickness / 2);
+      ctx.lineTo(x - 6 + 12 * partial, -thickness / 2 + thickness * partial);
+      ctx.stroke();
+    }
+    ctx.restore();
+    // Grünes Auge glimmt durch die Binden
+    const eyeAlpha = 0.4 + 0.6 * Math.abs(Math.sin(this.time * 4));
+    ctx.fillStyle = `rgba(140,233,154,${eyeAlpha})`;
+    ctx.beginPath();
+    ctx.arc(length * 0.34, -thickness * 0.12, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Kreisende lose Binden
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const a = this.time * 4 + (i / 3) * Math.PI * 2;
+      const rx = length * 0.62;
+      const ry = thickness * 0.9;
+      ctx.strokeStyle = `rgba(236,224,196,${1 - progress * 0.6})`;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, a, a + 0.9);
+      ctx.stroke();
+    }
+    // Goldenes Aufglühen kurz vor dem Aufstehen
+    if (progress > 0.75) {
+      const flare = (progress - 0.75) / 0.25;
+      ctx.save();
+      ctx.shadowColor = '#ffd43b';
+      ctx.shadowBlur = 20 * flare;
+      ctx.strokeStyle = `rgba(255,212,59,${flare})`;
+      ctx.lineWidth = 2 + flare * 2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, length / 2 + 4, thickness / 2 + 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Fortschrittsbalken bis zum Aufstehen
+    const barWidth = 36;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(cx - barWidth / 2, cy - thickness - 10, barWidth, 5);
+    ctx.fillStyle = '#e9d8a6';
+    ctx.fillRect(cx - barWidth / 2, cy - thickness - 10, barWidth * progress, 5);
+  }
+
   private drawCatnipDaze(unit: Unit, headY: number): void {
     const ctx = this.ctx;
     ctx.save();

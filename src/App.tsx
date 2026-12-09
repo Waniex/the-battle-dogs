@@ -44,6 +44,11 @@ import {
   buyHouseSkin,
   selectHouseSkin,
   computeBattleReward,
+  buyPrestigeUpgrade,
+  canPrestige,
+  performPrestige,
+  prestigeCrystalPreview,
+  recommendedDeckLevel,
   donateToShrine,
   kennelRank,
   payRankRewards,
@@ -118,7 +123,7 @@ import {
   type TickerDraft,
   type TickerEvent,
 } from './game/ticker';
-import { addClanPoints, fetchMyClanSummary } from './lib/clans';
+import { addClanPoints, fetchMyClanSummary, syncClanPrestige } from './lib/clans';
 import { postTickerEvent } from './lib/ticker';
 import {
   isDogAllowed,
@@ -129,11 +134,21 @@ import {
   type SeasonReward,
 } from './game/season';
 import { arenaAttack, fetchDefenseLog, saveDefense, type AttackOutcome } from './lib/arena';
-import { submitSeasonScore } from './lib/season';
+
 import type { AttachmentId, DogForm, DogId, EnemyId, WorldNumber } from './game/types';
-import { bestDojoRun, submitDojoScore } from './lib/leaderboard';
+import {
+  SUBMIT_COOLDOWN_MS,
+  bestDojoRun,
+  deckLevelSum,
+  submitDojoScore,
+  type BestRun,
+  type SubmitResult,
+} from './lib/leaderboard';
 import { AuthModal, CloudConflictDialog } from './components/AuthModal';
 import { DailyRewardModal } from './components/DailyRewardModal';
+import { PrestigeBadge } from './components/PrestigeBadge';
+import { PrestigeModal } from './components/PrestigeModal';
+import type { PrestigeUpgradeId } from './game/prestige';
 import { EventCalendar } from './components/EventCalendar';
 import { EVENT_INFO, WEEKDAY_EVENTS, dojoBoneFactor, weekdayOf, type EventStageDef, type Weekday } from './data/events';
 import { DAILY_DAYS, canClaimDaily, claimDaily, localDateString, type DailyClaim } from './game/daily';
@@ -197,8 +212,22 @@ function targetHome(target: BattleTarget): { screen: Screen; label: string } {
 function formatDate(iso: string): string {
   const date = new Date(iso);
   return iso && !Number.isNaN(date.getTime())
-    ? date.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' })
+    ? date.toLocaleDateString('de-DE', {
+        day: '2-digit',
+        month: '2-digit',
+        year: '2-digit',
+      })
     : '–';
+}
+
+/** Unterzeile der Prestige-Kachel: Wiedergeburt bereit, aktuelle Stufe oder die Freischalt-Bedingung. */
+function prestigeMenuNote(progress: Progress): string {
+  if (canPrestige(progress))
+    return `Wiedergeburt bereit: +${prestigeCrystalPreview(progress).total.toLocaleString('de-DE')} 💎`;
+  if (progress.prestigeLevel > 0) {
+    return `Prestige ${progress.prestigeLevel} · 💎 ${progress.alphaCrystals.toLocaleString('de-DE')} · Neue Wiedergeburt ab Stage 6-5`;
+  }
+  return '🔒 Freigeschaltet nach Stage 6-5 auf 1★';
 }
 
 /** Kacheln der Hauptnavigation: gleiche Höhe im Raster; Titel dürfen umbrechen, Unterzeilen werden gekürzt. */
@@ -254,6 +283,7 @@ const ENEMY_ORDER: EnemyId[] = [
   'crazed_dackel_boss',
   'crazed_mops_boss',
   'crazed_windhund_boss',
+  'sensenkater',
 ];
 const ENEMY_NOTES: Record<EnemyId, string> = {
   wollmaus: 'Schnell und schwach, kommt in Rudeln.',
@@ -266,15 +296,27 @@ const ENEMY_NOTES: Record<EnemyId, string> = {
   blechtonne: 'Schwer gepanzert mit dreifachen Roboter-HP. Nur Krit-Hunde kommen durch.',
   ninjakater: 'Blitzschnell und weicht jedem 3. Treffer aus. Flächenangriffe und Katzen-Konter helfen.',
   laserdrohne: 'Schießt aus großer Höhe und Distanz; getroffene Hunde werden oft langsamer.',
-  imperator: 'Endboss. Druckwellen alle 11 Sekunden und ruft regelmäßig Ninja-Kater herbei.',
+  imperator: 'Endboss. Fern-Druckwelle trifft auch Fernkämpfer 150 hinter seiner Reichweite; ruft regelmäßig Ninja-Kater.',
   cyberkater: 'Roboter-Katze: extrem schnell und mit Metallpanzer, ohne Krit nur 1 Schaden. Krit-Hunde und Katzen-Konter!',
-  samurailuchs: 'Schlägt mit dem Katana gewaltig zu und lässt sich nie zurückstoßen. Auf Abstand halten und Fernkämpfer schicken.',
-  alchemist: 'Boss. Wirft Gift- und Eisflaschen aus großer Distanz; Eis friert alle Hunde im Spritzbereich 1,5 s ein.',
-  zeppelin: 'Fliegender Boss mit der größten Reichweite. Seine Bomben treffen ganze Gruppen und bremsen sie aus.',
-  sphinxgott: 'Finaler Boss. Druckwelle alle 8 Sekunden; bei 66 % und 33 % HP ruft er Cyber-Kater und Samurai-Luchse.',
+  samurailuchs: 'Klingen-Wirbel trifft alle Hunde in Reichweite und stößt sie zurück; selbst lässt er sich nie zurückstoßen. Fernkämpfer schicken.',
+  alchemist: 'Boss. Flaschen treffen alle Hunde in seiner großen Reichweite; Eis friert ein, Gift kostet 15 % der maximalen HP.',
+  zeppelin: 'Fliegender Boss mit der größten Reichweite. Bomben treffen alle Hunde darunter, bremsen sie und vergiften mit 15 % HP.',
+  sphinxgott: 'Finaler Boss. Fern-Druckwelle bis 150 hinter seiner Reichweite, Gift mit 15 % HP; bei 66 % und 33 % HP ruft er Verstärkung.',
   crazed_dackel_boss: 'Wochenend-Boss. Rasend schnell, beißt pausenlos und weicht jedem 4. Treffer aus.',
   crazed_mops_boss: 'Wochenend-Boss. Schubst ganze Hunde-Reihen mit Flächenangriffen zurück. Fernkämpfer helfen.',
-  crazed_windhund_boss: 'Wochenend-Boss. Schnellster Gegner im Spiel, weicht jedem 3. Treffer aus. Flächenangriffe!',
+  crazed_windhund_boss: 'Wochenend-Boss. Rasend schnell, weicht jedem 3. Treffer aus. Flächenangriffe!',
+  sensenkater:
+    'Sudden Death. Erscheint, wenn ein Kampf länger als 3 Minuten dauert: unbesiegbar und tödlich. Vorher gewinnen!',
+  mumienkater:
+    'Alpha-Katze. Wickelt sich beim ersten Tod ein und steht nach 2,5 s mit 50 % HP wieder auf. Zweimal umhauen!',
+  krakenkatze: 'Alpha-Boss. Alle 4 s eine Dreifach-Kombo: Flächenschlag, der jeden Hund bremst und zurückschleudert.',
+  seraphkater:
+    'Fliegender Alpha-Boss. Heilt alle 5 s alle Katzen in 250 Umkreis um 10 % ihrer Max-HP. Zuerst ausschalten!',
+  omegaloewe:
+    'Gepanzerter Alpha-Boss: ohne Krit nur 1 Schaden. Laser-Druckwelle trifft bis 180 hinter seiner Reichweite.',
+  daemonenluchs: 'Alpha-Boss. Lässt sich nicht zurückschleudern, Gift kostet 20 % der maximalen HP pro Treffer.',
+  bastetomega:
+    'Finaler Alpha-Boss. Druckwellen, heilt sich bei jedem Knockback und ruft bei 75, 50 und 25 % HP die Wächter der Alpha-Welten.',
 };
 
 export default function App() {
@@ -328,9 +370,12 @@ export default function App() {
   const accountRef = useRef<PlayerAccount | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [prestigeOpen, setPrestigeOpen] = useState(false);
   const [mapWorld, setMapWorld] = useState<WorldNumber>(() => currentStage(progressRef.current).world);
   const [mapStar, setMapStar] = useState<StarLevel>(1);
-  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>({ state: 'idle' });
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>({
+    state: 'idle',
+  });
   const [cloudSync] = useState(() => new CloudSync(setSyncStatus));
   /** Abweichender Cloud-Stand, über den der Spieler noch entscheiden muss. Solange gibt es keinen Upload. */
   const [conflict, setConflict] = useState<CloudSave | null>(null);
@@ -351,16 +396,58 @@ export default function App() {
     setConflict(next);
   }, []);
 
+  /** Geplanter zweiter Versuch, nachdem der Server wegen des 45-Sekunden-Limits abgelehnt hat. */
+  const retryTimerRef = useRef<number | null>(null);
+
   /**
-   * Trägt den Dojo-Rekord in die globale Bestenliste ein, sofern angemeldet und ein Zwinger-Name gewählt ist.
-   * Ein schlechterer Wert als der gespeicherte wird vom Server ignoriert. Wirft bei Netzwerkfehlern.
+   * Reicht einen Dojo-Durchgang über submit_dojo_score ein (Allzeit-Liste, mit seasonId auch die Saison),
+   * sofern angemeldet und ein Zwinger-Name gewählt ist. Greift das Rate-Limit, folgt ein zweiter Versuch
+   * nach Ablauf der Sperre. null ohne Konto oder Namen; wirft bei Netzwerkfehlern.
    */
-  const uploadBestScore = useCallback(async (next: Progress): Promise<void> => {
-    const current = accountRef.current;
-    const best = bestDojoRun(next);
-    if (!current || !next.kennelName || !best) return;
-    await submitDojoScore(current.id, next.kennelName, best);
-  }, []);
+  const submitRun = useCallback(
+    async (next: Progress, run: BestRun, season: string | null): Promise<SubmitResult | null> => {
+      if (!accountRef.current || !next.kennelName) return null;
+      const result = await submitDojoScore({
+        name: next.kennelName,
+        run,
+        seasonId: season,
+        deckLevel: deckLevelSum(next, run.deck),
+        prestige: next.prestigeLevel,
+      });
+      if (result.status === 'rate_limited' && retryTimerRef.current === null) {
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          const latest = progressRef.current;
+          if (!accountRef.current || !latest.kennelName) return;
+          void submitDojoScore({
+            name: latest.kennelName,
+            run,
+            seasonId: season,
+            deckLevel: deckLevelSum(latest, run.deck),
+            prestige: latest.prestigeLevel,
+          }).catch(() => undefined);
+        }, SUBMIT_COOLDOWN_MS + 1000);
+      }
+      return result;
+    },
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+    },
+    [],
+  );
+
+  /** Trägt den Dojo-Rekord des Spielstands in die globale Bestenliste ein (auch für Namensänderungen). */
+  const uploadBestScore = useCallback(
+    async (next: Progress): Promise<SubmitResult | null> => {
+      const best = bestDojoRun(next);
+      return best ? submitRun(next, best, null) : null;
+    },
+    [submitRun],
+  );
 
   /**
    * Lädt den aktuellen Stand im Hintergrund hoch, sofern angemeldet und kein Konflikt offen ist.
@@ -678,7 +765,7 @@ export default function App() {
       commit(next);
       syncCloud();
       if (outcome && current && next.kennelName && next.arenaDefense.length > 0) {
-        void saveDefense(current.id, next.kennelName, defenseSnapshot(next)).catch(() => undefined);
+        void saveDefense(current.id, next.kennelName, defenseSnapshot(next), next.prestigeLevel).catch(() => undefined);
       }
       if (outcome) {
         refreshDefenseLog();
@@ -767,41 +854,102 @@ export default function App() {
         dojoBoneFactor(eventDayRef.current),
       );
       let next = withClanPoints(applyDojoReport(current, report), 'dojo', report.score, dojoClanPoints(report.score));
-      if (season) {
-        const record = { season: seasonId(new Date()), score: report.score, wave, deck: [...current.deck] };
-        next = recordSeasonRun(next, record);
-        const best = seasonRecordFor(next, record.season);
-        const account = accountRef.current;
-        if (best && account && next.kennelName) {
-          void submitSeasonScore(account.id, next.kennelName, best).catch(() => undefined);
-        }
-      }
+      const run: BestRun = {
+        score: report.score,
+        wave,
+        deck: [...current.deck],
+      };
+      const week = season ? seasonId(new Date()) : null;
+      if (week) next = recordSeasonRun(next, { season: week, ...run });
       commit(next);
       // Ein Dojo-Durchgang endet immer mit Wertung und Belohnung, daher wie ein Sieg synchronisieren.
       syncCloud();
-      // Neuer persönlicher Rekord: automatisch in die globale Bestenliste. Scheitert der Upload,
-      // holt ihn das nächste Öffnen der Bestenliste nach.
-      if (report.newHighscore) void uploadBestScore(next).catch(() => undefined);
+      // Saison-Lauf oder neuer persönlicher Rekord: ein geprüfter Upload für Allzeit- und Saison-Liste.
+      // Scheitert er, holt das nächste Öffnen der Bestenliste den Allzeit-Rekord nach.
+      if (week || report.newHighscore) void submitRun(next, run, week).catch(() => undefined);
       publishTicker(dojoWaveDraft(wave));
       return report;
     },
-    [commit, syncCloud, uploadBestScore, withClanPoints, publishTicker],
+    [commit, syncCloud, submitRun, withClanPoints, publishTicker],
   );
 
   const handleSetKennelName = useCallback(
     async (name: string): Promise<KennelNameResult> => {
       const next = setKennelName(progressRef.current, name);
-      if (!next) return { saved: false, message: 'Dieser Zwinger-Name ist nicht erlaubt.' };
+      if (!next)
+        return {
+          saved: false,
+          message: 'Dieser Zwinger-Name ist nicht erlaubt.',
+        };
       commit(next);
       syncCloud();
       try {
-        await uploadBestScore(next);
-        return { saved: true, message: null };
+        const result = await uploadBestScore(next);
+        switch (result?.status) {
+          case 'rate_limited':
+            return {
+              saved: true,
+              message: 'Name gespeichert. Die Online-Bestenliste übernimmt ihn in etwa einer Minute.',
+            };
+          case 'rejected':
+            return {
+              saved: true,
+              message: 'Name gespeichert, aber die Bestenliste hat deinen Rekord nicht angenommen.',
+            };
+          case 'skipped':
+            return {
+              saved: true,
+              message: 'Name gespeichert. Online erscheint er mit deinem nächsten Dojo-Rekord.',
+            };
+          default:
+            return { saved: true, message: null };
+        }
       } catch {
-        return { saved: true, message: 'Name gespeichert, aber die Bestenliste ist gerade nicht erreichbar.' };
+        return {
+          saved: true,
+          message: 'Name gespeichert, aber die Bestenliste ist gerade nicht erreichbar.',
+        };
       }
     },
     [commit, syncCloud, uploadBestScore],
+  );
+
+  /**
+   * Alpha-Wiedergeburt: setzt den Durchlauf zurück, schreibt die Kristalle gut und trägt die neue
+   * Prestige-Stufe online in Bestenliste, Arena-Team und Rudel ein. Liefert die Kristalle oder null.
+   */
+  const handlePrestige = useCallback((): number | null => {
+    const before = progressRef.current;
+    const gained = prestigeCrystalPreview(before).total;
+    const next = performPrestige(before);
+    if (!next) return null;
+    sound.unlock();
+    sound.capsuleOpen('ultra');
+    commit(next);
+    syncCloud();
+    setMapWorld(1);
+    setMapStar(1);
+    const current = accountRef.current;
+    if (current) {
+      void uploadBestScore(next).catch(() => undefined);
+      void syncClanPrestige(current.id, next.prestigeLevel).catch(() => undefined);
+      if (next.kennelName && next.arenaDefense.length > 0) {
+        void saveDefense(current.id, next.kennelName, defenseSnapshot(next), next.prestigeLevel).catch(() => undefined);
+      }
+    }
+    return gained;
+  }, [commit, sound, syncCloud, uploadBestScore]);
+
+  const handleBuyPrestigeUpgrade = useCallback(
+    (id: PrestigeUpgradeId) => {
+      const next = buyPrestigeUpgrade(progressRef.current, id);
+      if (!next) return;
+      sound.unlock();
+      sound.handle({ type: 'upgrade' });
+      commit(next);
+      syncCloud();
+    },
+    [commit, sound, syncCloud],
   );
 
   const handleDonate = useCallback(
@@ -1012,6 +1160,7 @@ export default function App() {
           arenaDefense={target.kind === 'arena' ? target.opponent.defense : undefined}
           boosters={screen.boosters}
           houseSkin={progress.houseSkin}
+          newGamePlus={target.kind === 'stage' ? progress.prestigeLevel : undefined}
           onBattleEnd={(won, ratio, boosters) => {
             if (target.kind === 'stage') return handleBattleEnd(target.stage, target.star, won, ratio, boosters);
             if (target.kind === 'event') return handleEventEnd(target.event, won, ratio);
@@ -1042,8 +1191,8 @@ export default function App() {
       subtitle =
         star === 1
           ? stage.subtitle
-          : `${stage.subtitle} Auf ${star}★ haben alle Gegner ${formatMultiplier(STAR_LEVEL_INFO[star].enemyMultiplier)} HP und Angriff.`;
-      info = stageRewardText(progress, stage, star);
+          : `${stage.subtitle} Auf ${star}★ haben alle Gegner ${formatMultiplier(STAR_LEVEL_INFO[star].enemyMultiplier)} HP und Angriff und rücken schneller an.`;
+      info = `${stageRewardText(progress, stage, star)} · Empfohlen: Ø Level ${recommendedDeckLevel(stage, star, progress.prestigeLevel)}`;
       const rules = (stage.modifiers ?? []).map((modifier) => `${STAGE_MODIFIERS[modifier].icon} ${STAGE_MODIFIERS[modifier].label}`);
       if (rules.length > 0) info += ` · Regeln: ${rules.join(', ')}`;
     } else if (target.kind === 'event') {
@@ -1190,13 +1339,19 @@ export default function App() {
           onSetDefense={handleSetArenaDefense}
           onRatingSynced={handleArenaRatingSynced}
           onChallenge={(opponent) =>
-            setScreen({ name: 'prep', target: { kind: 'arena', opponent, arena: arenaStage(opponent) } })
+            setScreen({
+              name: 'prep',
+              target: { kind: 'arena', opponent, arena: arenaStage(opponent) },
+            })
           }
           defenseLog={defenseLog}
           onReloadLog={refreshDefenseLog}
           onRevenge={(entry) => {
             const opponent = revengeOpponent(entry);
-            setScreen({ name: 'prep', target: { kind: 'arena', opponent, arena: arenaStage(opponent) } });
+            setScreen({
+              name: 'prep',
+              target: { kind: 'arena', opponent, arena: arenaStage(opponent) },
+            });
           }}
           onRequestLogin={() => setAuthOpen(true)}
           onBack={backToMap}
@@ -1285,14 +1440,19 @@ export default function App() {
   const missingDogs = DOG_ORDER.filter((id) => DOGS[id].rarity !== 'exclusive' && DOGS[id].rarity !== 'crazed' && !progress.owned.includes(id)).length;
   const dailyReady = canClaimDaily(progress, today);
   const seasonRewardReady = pendingSeasons(progress, new Date()).length > 0;
+  const prestigeReady = canPrestige(progress);
   // Rudel-Knopf: online das Server-Rudel, sonst das lokale; Badge, wenn die Sonntags-Truhe bereitsteht.
   const localClanView = !cloudUser && progress.localClan
-    ? localClanDetails(progress.localClan, progress.kennelName || 'Du', new Date(), simulateSunday)
+    ? localClanDetails(progress.localClan, progress.kennelName || 'Du', new Date(), simulateSunday, progress.prestigeLevel)
     : null;
   const clanView = cloudUser
     ? cloudClan
     : localClanView
-      ? { clan: localClanView, weekly: localClanView.weekly, own: localClanView.ownWeekly }
+      ? {
+          clan: localClanView,
+          weekly: localClanView.weekly,
+          own: localClanView.ownWeekly,
+        }
       : null;
   const clanChestWeek = chestWeek(new Date(), simulateSunday);
   const clanChestReady =
@@ -1387,6 +1547,14 @@ export default function App() {
           onClose={() => setClanOpen(false)}
         />
       )}
+      {prestigeOpen && !conflict && (
+        <PrestigeModal
+          progress={progress}
+          onPrestige={handlePrestige}
+          onBuyUpgrade={handleBuyPrestigeUpgrade}
+          onClose={() => setPrestigeOpen(false)}
+        />
+      )}
       {leaderboardOpen && !conflict && (
         <LeaderboardModal
           progress={progress}
@@ -1417,10 +1585,16 @@ export default function App() {
           <div className="rounded-xl border-4 border-stone-900 bg-amber-300 px-4 py-1.5 text-lg font-black tabular-nums shadow-[0_4px_0_0_#1c1917] sm:text-xl">
             🦴 {progress.bones}
           </div>
+          {(progress.prestigeLevel > 0 || progress.alphaCrystals > 0) && (
+            <div className="flex items-center rounded-xl border-4 border-stone-900 bg-violet-300 px-4 py-1.5 text-lg font-black tabular-nums shadow-[0_4px_0_0_#1c1917] sm:text-xl">
+              <PrestigeBadge level={progress.prestigeLevel} />
+              💎 {progress.alphaCrystals}
+            </div>
+          )}
         </div>
 
         {/* Hauptnavigation: gleich große Kacheln, 2 Spalten im Hochformat, 4 auf breiten Bildschirmen. */}
-        <nav className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3 short:gap-2">
+        <nav className="grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-4 short:grid-cols-4 short:gap-2">
           <button
             type="button"
             onClick={() => setScreen({ name: 'upgrades' })}
@@ -1474,7 +1648,9 @@ export default function App() {
             type="button"
             onClick={() => setScreen({ name: 'events' })}
             className={`${MENU_TILE} text-white`}
-            style={{ backgroundColor: EVENT_INFO[WEEKDAY_EVENTS[eventDay]].color }}
+            style={{
+              backgroundColor: EVENT_INFO[WEEKDAY_EVENTS[eventDay]].color,
+            }}
           >
             <span className={MENU_TILE_ICON} aria-hidden>
               📅
@@ -1555,6 +1731,24 @@ export default function App() {
                 Dojo-Rekord {progress.dojoHighscore.toLocaleString('de-DE')}
               </span>
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPrestigeOpen(true)}
+            className={`${MENU_TILE} col-span-2 justify-center md:col-span-4 short:col-span-4 ${
+              prestigeReady
+                ? 'bg-gradient-to-r from-indigo-900 via-violet-700 to-fuchsia-600 text-white'
+                : 'bg-gradient-to-r from-stone-300 to-violet-200 text-stone-800'
+            }`}
+          >
+            <span className={MENU_TILE_ICON} aria-hidden>
+              🐺
+            </span>
+            <span className="min-w-0 leading-tight">
+              <span className={MENU_TILE_TITLE}>Alpha-Prestige</span>
+              <span className={`${MENU_TILE_SUB} tabular-nums`}>{prestigeMenuNote(progress)}</span>
+            </span>
+            {prestigeReady && <span className={MENU_TILE_ALERT}>!</span>}
           </button>
         </nav>
       </div>

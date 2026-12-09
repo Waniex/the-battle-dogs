@@ -784,7 +784,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     maxHp: 3000,
     damage: 120,
     attackRange: 84,
-    areaAttack: false,
+    areaAttack: true,
     speed: 22,
     attackInterval: 2.4,
     attackWindup: 0.9,
@@ -899,7 +899,8 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     knockbackPower: 1.5,
     projectile: 'none',
     traits: ['FELINE', 'BOSS'],
-    abilities: [],
+    // Fern-Druckwelle: trifft auch Fernkämpfer bis 150 Einheiten hinter der eigentlichen Reichweite.
+    abilities: [{ type: 'OMNI_STRIKE', reach: 150 }],
     shockwaveInterval: 11,
     summon: { kind: 'ninjakater', interval: 14, count: 2 },
   },
@@ -933,7 +934,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     maxHp: 3400,
     damage: 60,
     attackRange: 215,
-    areaAttack: false,
+    areaAttack: true,
     speed: 20,
     attackInterval: 2.6,
     attackWindup: 0.9,
@@ -943,8 +944,11 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     knockbackPower: 1.2,
     projectile: 'potion',
     traits: ['BOSS'],
-    // Eisflaschen frieren jeden getroffenen Hund im Spritzbereich mit 40 % Chance 1,5 s ein.
-    abilities: [{ type: 'FREEZE', chance: 0.4, traits: [] }],
+    // Eisflaschen frieren mit 40 % Chance 1,5 s ein, Giftflaschen fressen 15 % der maximalen HP.
+    abilities: [
+      { type: 'FREEZE', chance: 0.4, traits: [] },
+      { type: 'TOXIC', share: 0.15 },
+    ],
     splashRadius: 60,
   },
   samurailuchs: {
@@ -955,7 +959,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     maxHp: 520,
     damage: 78,
     attackRange: 42,
-    areaAttack: false,
+    areaAttack: true,
     speed: 52,
     attackInterval: 1.7,
     attackWindup: 0.6,
@@ -965,7 +969,8 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     knockbackPower: 1.6,
     projectile: 'none',
     traits: ['FELINE'],
-    abilities: [{ type: 'KNOCKBACK_IMMUNE' }],
+    // Klingen-Wirbel: trifft alle Hunde in Reichweite und drängt sie zurück.
+    abilities: [{ type: 'KNOCKBACK_IMMUNE' }, { type: 'PUSHBACK', distance: 55 }],
   },
   zeppelin: {
     id: 'zeppelin',
@@ -976,7 +981,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     damage: 48,
     // Die größte Reichweite im Spiel: Er bombardiert die Hunde lange, bevor sie ihn erreichen.
     attackRange: 280,
-    areaAttack: false,
+    areaAttack: true,
     speed: 12,
     attackInterval: 3,
     attackWindup: 1.1,
@@ -986,7 +991,10 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     knockbackPower: 1,
     projectile: 'bomb',
     traits: ['AIRBORNE', 'BOSS'],
-    abilities: [{ type: 'SLOW', chance: 0.7, traits: [] }],
+    abilities: [
+      { type: 'SLOW', chance: 0.7, traits: [] },
+      { type: 'TOXIC', share: 0.15 },
+    ],
     hoverHeight: 92,
     splashRadius: 85,
   },
@@ -1008,7 +1016,10 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     knockbackPower: 1.6,
     projectile: 'laser',
     traits: ['BOSS', 'AIRBORNE'],
-    abilities: [],
+    abilities: [
+      { type: 'OMNI_STRIKE', reach: 150 },
+      { type: 'TOXIC', share: 0.15 },
+    ],
     hoverHeight: 34,
     shockwaveInterval: 8,
     phaseSummons: [
@@ -1025,7 +1036,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     maxHp: 2400,
     damage: 34,
     attackRange: 36,
-    areaAttack: false,
+    areaAttack: true,
     speed: 130,
     attackInterval: 0.4,
     attackWindup: 0.12,
@@ -1065,7 +1076,7 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     maxHp: 2100,
     damage: 48,
     attackRange: 44,
-    areaAttack: false,
+    areaAttack: true,
     speed: 200,
     attackInterval: 0.32,
     attackWindup: 0.1,
@@ -1076,6 +1087,165 @@ export const ENEMIES: Record<EnemyId, EnemyDef> = {
     projectile: 'none',
     traits: ['BOSS'],
     abilities: [{ type: 'EVADE', every: 3 }],
+  },
+  // Sudden Death: erscheint, wenn ein Kampagnen-Kampf länger als 3 Minuten dauert, und beendet ihn.
+  sensenkater: {
+    id: 'sensenkater',
+    name: 'Schatten-Sensenmann-Kater',
+    side: 'enemy',
+    bounty: 0,
+    maxHp: 1,
+    damage: 99_999,
+    attackRange: 46,
+    areaAttack: true,
+    speed: 320,
+    attackInterval: 0.5,
+    attackWindup: 0.15,
+    knockbackCount: 1,
+    radius: 24,
+    shovesOnHit: false,
+    knockbackPower: 1,
+    projectile: 'none',
+    traits: ['FELINE'],
+    abilities: [{ type: 'UNTOUCHABLE' }, { type: 'STATUS_IMMUNE' }, { type: 'KNOCKBACK_IMMUNE' }, { type: 'WAVE_IMMUNE' }],
+  },
+  // ======================================================== Alpha-Dimension (Welten 7 bis 12, v11)
+  // Welt 7: wickelt sich beim ersten Tod ein und steht nach 2,5 s mit halben HP wieder auf.
+  mumienkater: {
+    id: 'mumienkater',
+    name: 'Mumien-Kater',
+    side: 'enemy',
+    bounty: 160,
+    maxHp: 380,
+    damage: 34,
+    attackRange: 40,
+    areaAttack: false,
+    speed: 40,
+    attackInterval: 1.4,
+    attackWindup: 0.5,
+    knockbackCount: 3,
+    radius: 22,
+    shovesOnHit: false,
+    knockbackPower: 1,
+    projectile: 'none',
+    traits: ['FELINE'],
+    abilities: [{ type: 'REVIVE', delay: 2.5, share: 0.5 }],
+  },
+  // Welt 8: Dreifach-Kombo alle 4 s: Flächenschlag, Bremsen und Rückstoß in einem Tentakel-Hieb.
+  krakenkatze: {
+    id: 'krakenkatze',
+    name: 'Kraken-Katze',
+    side: 'enemy',
+    bounty: 1400,
+    maxHp: 6800,
+    damage: 95,
+    attackRange: 120,
+    areaAttack: true,
+    speed: 12,
+    attackInterval: 4,
+    attackWindup: 1.2,
+    knockbackCount: 6,
+    radius: 50,
+    shovesOnHit: false,
+    knockbackPower: 1.8,
+    projectile: 'water',
+    traits: ['BOSS'],
+    abilities: [
+      { type: 'SLOW', chance: 1, traits: [] },
+      { type: 'KNOCKBACK', chance: 1, traits: [] },
+    ],
+  },
+  // Welt 9: schwebender Engels-Kater, heilt alle 5 s alle Katzen in 250 Einheiten Umkreis um 10 % ihrer Max-HP.
+  seraphkater: {
+    id: 'seraphkater',
+    name: 'Seraph-Erzengel-Kater',
+    side: 'enemy',
+    bounty: 1400,
+    maxHp: 5600,
+    damage: 70,
+    attackRange: 160,
+    areaAttack: true,
+    speed: 16,
+    attackInterval: 2.2,
+    attackWindup: 0.7,
+    knockbackCount: 5,
+    radius: 40,
+    shovesOnHit: false,
+    knockbackPower: 1.2,
+    projectile: 'sparkle',
+    traits: ['AIRBORNE', 'BOSS'],
+    abilities: [{ type: 'HEAL_AURA', interval: 5, radius: 250, share: 0.1 }],
+    hoverHeight: 40,
+  },
+  // Welt 10: schwer gepanzerter Löwen-Mech; ohne Krit kommt nur 1 Schaden durch, Laser treffen die Backline.
+  omegaloewe: {
+    id: 'omegaloewe',
+    name: 'Omega-Mecha-Löwe',
+    side: 'enemy',
+    bounty: 1600,
+    maxHp: 8200,
+    damage: 110,
+    attackRange: 90,
+    areaAttack: true,
+    speed: 13,
+    attackInterval: 2.8,
+    attackWindup: 1,
+    knockbackCount: 6,
+    radius: 52,
+    shovesOnHit: false,
+    knockbackPower: 1.5,
+    projectile: 'laser',
+    traits: ['ARMORED', 'BOSS'],
+    abilities: [{ type: 'OMNI_STRIKE', reach: 180 }],
+  },
+  // Welt 11: Unterwelt-Bestie, lässt sich nicht zurückschleudern und vergiftet mit 20 % der Max-HP pro Treffer.
+  daemonenluchs: {
+    id: 'daemonenluchs',
+    name: 'Dämonen-Luchs',
+    side: 'enemy',
+    bounty: 1500,
+    maxHp: 7400,
+    damage: 120,
+    attackRange: 50,
+    areaAttack: true,
+    speed: 30,
+    attackInterval: 1.9,
+    attackWindup: 0.6,
+    knockbackCount: 5,
+    radius: 40,
+    shovesOnHit: false,
+    knockbackPower: 1.6,
+    projectile: 'none',
+    traits: ['FELINE', 'BOSS'],
+    abilities: [{ type: 'KNOCKBACK_IMMUNE' }, { type: 'TOXIC', share: 0.2 }],
+  },
+  // Welt 12, Final-Boss: Druckwellen, Heilung bei jedem Knockback und Mini-Bosse der Welten 7 bis 11 bei 75, 50 und 25 % HP.
+  bastetomega: {
+    id: 'bastetomega',
+    name: 'Ur-Katzen-Göttin Bastet-Omega',
+    side: 'enemy',
+    bounty: 3000,
+    maxHp: 12000,
+    damage: 130,
+    attackRange: 130,
+    areaAttack: true,
+    speed: 12,
+    attackInterval: 2.6,
+    attackWindup: 0.9,
+    knockbackCount: 8,
+    radius: 56,
+    shovesOnHit: false,
+    knockbackPower: 1.8,
+    projectile: 'laser',
+    traits: ['BOSS', 'AIRBORNE'],
+    abilities: [{ type: 'KNOCKBACK_HEAL', share: 0.03 }],
+    hoverHeight: 38,
+    shockwaveInterval: 7,
+    phaseSummons: [
+      { below: 0.75, kinds: ['mumienkater', 'mumienkater', 'krakenkatze'] },
+      { below: 0.5, kinds: ['seraphkater', 'omegaloewe'] },
+      { below: 0.25, kinds: ['daemonenluchs', 'mumienkater', 'mumienkater'] },
+    ],
   },
 };
 
@@ -1293,7 +1463,13 @@ export const EVOLUTIONS: Record<DogId, EvolutionDef> = {
 };
 
 /** Ab diesem Gesamtlevel (Level plus Bonus-Level) kann die True Form freigeschaltet werden. */
-export const TRUE_FORM_LEVEL = 20;
+export const TRUE_FORM_LEVEL = 35;
+
+/**
+ * Frühere Freischalt-Grenze (bis v8). True Forms, die ein Spielstand damals schon freigeschaltet hat,
+ * bleiben nutzbar; Arena-Teams aus dieser Zeit gelten deshalb ab diesem Level als gültig.
+ */
+export const LEGACY_TRUE_FORM_LEVEL = 20;
 
 /** Die True Form baut auf der Evolution auf: noch einmal so viel mehr HP und Schaden. */
 export const TRUE_FORM_STAT_MULTIPLIER = 1.25;
@@ -1687,4 +1863,31 @@ export const ELITE = {
   statScale: 2.6,
   bountyScale: 3,
   drawScale: 1.3,
+  /** Elite-Katzen stoßen jeden getroffenen Hund so weit zurück. */
+  felinePushback: 80,
+} as const;
+
+/** Höchstzahl eigener Hunde gleichzeitig auf dem Feld: Qualität statt Masse. */
+export const MAX_PLAYER_UNITS = 15;
+
+/** Eskalation: Nach `after` Sekunden Kampagnen-Kampf erscheint der Schatten-Sensenmann-Kater. */
+export const SUDDEN_DEATH = {
+  after: 180,
+  /** Ab hier warnt der Kampf vor dem Sensenmann. */
+  warnAt: 150,
+  kind: 'sensenkater',
+} as const;
+
+/** Schutzwelle, die mit jedem Boss-Auftritt per Basis-HP-Schwelle anrückt. */
+export const BOSS_ESCORT = {
+  /** Schnelle Angreifer aus dem Gegner-Pool der Stage. */
+  fast: 3,
+  /** Gepanzerte Blocker. */
+  armored: 2,
+  /** Sekunden zwischen zwei Begleitern. */
+  gap: 0.35,
+  /** Blocker, falls die Stage keinen gepanzerten Gegner kennt. */
+  fallbackArmored: 'blechtonne',
+  /** Angreifer, falls die Stage keinen schnellen Gegner kennt. */
+  fallbackFast: 'strassenkater',
 } as const;

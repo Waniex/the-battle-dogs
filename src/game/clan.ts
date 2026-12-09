@@ -46,11 +46,11 @@ export interface ChestReward {
 }
 
 export const CHEST_TIERS: ReadonlyArray<ChestReward> = [
-  { tier: 1, points: 2500, bones: 150, xp: 1000, tags: {}, note: '150 🦴 + 1.000 XP' },
-  { tier: 2, points: 7500, bones: 300, xp: 0, tags: { bronze: 2 }, note: '300 🦴 + 2× Bronze-Marke' },
-  { tier: 3, points: 15000, bones: 500, xp: 0, tags: { silver: 2 }, note: '500 🦴 + 2× Silber-Marke' },
-  { tier: 4, points: 30000, bones: 900, xp: 0, tags: { gold: 1 }, note: '900 🦴 + 1× Gold-Marke' },
-  { tier: 5, points: 50000, bones: 1500, xp: 0, tags: { rainbow: 1 }, note: '1.500 🦴 (10+1-Ziehung!) + 1× Regenbogen-Marke' },
+  { tier: 1, points: 2500, bones: 45, xp: 300, tags: {}, note: '45 🦴 + 300 XP' },
+  { tier: 2, points: 7500, bones: 90, xp: 0, tags: { bronze: 2 }, note: '90 🦴 + 2× Bronze-Marke' },
+  { tier: 3, points: 15000, bones: 150, xp: 0, tags: { silver: 2 }, note: '150 🦴 + 2× Silber-Marke' },
+  { tier: 4, points: 30000, bones: 270, xp: 0, tags: { gold: 1 }, note: '270 🦴 + 1× Gold-Marke' },
+  { tier: 5, points: 50000, bones: 450, xp: 0, tags: { rainbow: 1 }, note: '450 🦴 + 1× Regenbogen-Marke' },
 ];
 
 /** Erreichte Truhenstufe für die Rudel-Punkte einer Woche, 0 = noch keine. */
@@ -157,6 +157,8 @@ export interface ClanMemberView {
   points: number;
   leader: boolean;
   own: boolean;
+  /** Prestige-Stufe für das Abzeichen vor dem Namen, 0 = keins. */
+  prestige: number;
 }
 
 export interface ClanSummary {
@@ -249,9 +251,16 @@ function demoMembers(def: DemoClanDef, week: string, fraction: number): ClanMemb
       points: Math.round((activity * fraction) / 10) * 10,
       leader: i === 0,
       own: false,
+      prestige: demoPrestige(`${def.id}-m${i}`),
     });
   }
   return members;
+}
+
+/** Feste Prestige-Stufe eines Demo-Mitglieds: die meisten ohne, einige P1 bis P4 (eigener Seed, ändert keine Punkte). */
+function demoPrestige(memberId: string): number {
+  const roll = stringSeed(`${memberId}:prestige`) % 10;
+  return Math.max(0, roll - 5);
 }
 
 function demoDef(id: string): DemoClanDef | null {
@@ -275,7 +284,7 @@ export function demoClanList(now: Date, simulateSunday: boolean): ClanSummary[] 
 }
 
 /** Vollständige Ansicht des lokalen Rudels: Demo-Mitglieder plus der Spieler selbst. */
-export function localClanDetails(clan: LocalClan, ownName: string, now: Date, simulateSunday: boolean): ClanDetails {
+export function localClanDetails(clan: LocalClan, ownName: string, now: Date, simulateSunday: boolean, ownPrestige: number): ClanDetails {
   const week = seasonId(now);
   const previous = previousSeasonId(now);
   const def = clan.founder ? null : demoDef(clan.id);
@@ -284,7 +293,7 @@ export function localClanDetails(clan: LocalClan, ownName: string, now: Date, si
   const othersPrev = def ? demoMembers(def, previous, 1) : [];
   const ownPoints = pointsForWeek(clan.weekly, week);
   const ownPrev = pointsForWeek(clan.weekly, previous);
-  const me: ClanMemberView = { id: 'me', name: ownName, points: ownPoints, leader: clan.founder, own: true };
+  const me: ClanMemberView = { id: 'me', name: ownName, points: ownPoints, leader: clan.founder, own: true, prestige: ownPrestige };
   const members = [me, ...others].sort((a, b) => b.points - a.points || Number(b.own) - Number(a.own));
   const points = members.reduce((sum, member) => sum + member.points, 0);
   const prevPoints = othersPrev.reduce((sum, member) => sum + member.points, ownPrev);
