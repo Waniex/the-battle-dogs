@@ -1,5 +1,5 @@
 import { BOSS, DOGS, ENEMIES, isUberRarity } from '../game/config';
-import type { DogId, DogTagKind, EnemyId, StageId, Trait, WorldNumber } from '../game/types';
+import type { DogId, DogTagKind, EnemyId, FloorModifier, StageId, Trait, WorldNumber } from '../game/types';
 import type { AlphaSkyline } from '../game/alphaBackdrops';
 
 /**
@@ -88,6 +88,8 @@ export interface ArenaDef {
   theme: StageTheme;
   /** Zusammensetzung von Welle n (1-basiert). */
   compose: (wave: number) => EnemyId[];
+  /** Kratzbaum-Turm: Sonderregel der Etage; fehlt bei allen anderen Kämpfen. */
+  floorModifier?: FloorModifier;
   /** Elite-Gegner (Mini-Bosse), die zusätzlich am Ende von Welle n anrücken. */
   composeElites?: (wave: number) => EnemyId[];
   /** Sonderregeln der Stage. */

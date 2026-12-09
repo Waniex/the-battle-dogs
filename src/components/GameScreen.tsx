@@ -18,7 +18,8 @@ import { DOJO_THEME_LABEL, dojoRankForScore, dojoWaveTheme, nextDojoRank } from 
 import type { BattleReward, BattleSetup, DojoReport, TreasureFind, UpgradeLevels } from '../game/progress';
 import type { ArenaDefenseEntry, ArenaResult } from '../game/arena';
 import { TREASURE_QUALITIES, getStage, type ArenaDef, type WorldBonuses } from '../data/stages';
-import type { BossHud, DogForm, DogId, GameMode, HudSnapshot, SlotSnapshot, Trait } from '../game/types';
+import type { BossHud, DogForm, DogId, EnemyId, GameMode, HudSnapshot, SlotSnapshot, Trait } from '../game/types';
+import { FLOOR_MODIFIERS } from '../data/towerFloors';
 import { UnitIcon } from './UnitIcon';
 
 const STEP = 1 / 60;
@@ -86,6 +87,8 @@ interface GameScreenProps {
   onNext?: () => void;
   /** Beschriftung des Knopfs, z. B. „Nächstes Level: 1-3“. */
   nextLabel?: string;
+  /** Meldet alle Gegnerarten, die erschienen sind: beim Kampfende und beim Verlassen des Kampfs (Lexikon). */
+  onEncounter?: (enemies: EnemyId[]) => void;
 }
 
 export function GameScreen({
@@ -109,6 +112,7 @@ export function GameScreen({
   onExit,
   onNext,
   nextLabel = 'Nächstes Level',
+  onEncounter,
 }: GameScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Tempo, Auto-Rudel-CPU und Schadenszahlen merkt sich das Gerät über alle Kämpfe hinweg.
@@ -149,6 +153,11 @@ export function GameScreen({
   const [arenaResult, setArenaResult] = useState<ArenaResult | null>(null);
   const onArenaEndRef = useRef(onArenaEnd);
   onArenaEndRef.current = onArenaEnd;
+  const onEncounterRef = useRef(onEncounter);
+  onEncounterRef.current = onEncounter;
+
+  // Wer den Kampf vorzeitig verlässt, hat die Gegner trotzdem gesehen.
+  useEffect(() => () => onEncounterRef.current?.(engine.encounteredEnemies), [engine]);
 
   // 60-FPS-Loop: fester Logik-Zeitschritt, Rendering pro Animation-Frame.
   useEffect(() => {
@@ -191,6 +200,7 @@ export function GameScreen({
       }
       if (engine.status !== 'playing' && !rewardedRef.current) {
         rewardedRef.current = true;
+        onEncounterRef.current?.(engine.encounteredEnemies);
         if (engine.mode === 'DOJO') {
           setReport(onDojoEndRef.current(engine.score, engine.wave));
         } else if (engine.mode === 'ARENA') {
@@ -320,6 +330,14 @@ export function GameScreen({
                 : `🐕 ${hud.dogsOnField} / ${hud.deployLimit} auf dem Feld`}
           </div>
           {hud.boosters.length > 0 && <BoosterBadges boosters={hud.boosters} sniperCharge={hud.sniperCharge} />}
+          {hud.floorModifier && (
+            <div
+              className="mt-0.5 rounded-md bg-violet-700 px-1.5 text-xs font-black text-white short:text-[10px]"
+              title={FLOOR_MODIFIERS[hud.floorModifier].description}
+            >
+              {FLOOR_MODIFIERS[hud.floorModifier].icon} {FLOOR_MODIFIERS[hud.floorModifier].label}
+            </div>
+          )}
         </div>
 
         {/* Wellen-Anzeige (im Endbildschirm ausgeblendet, damit sie die Überschrift nicht stört) */}
@@ -579,7 +597,12 @@ export function GameScreen({
         <button
           type="button"
           onClick={fireTower}
-          title={`${ATTACHMENTS[hud.towerId].name} (Level ${hud.towerLevel}): ${describeAttachment(hud.towerId, hud.towerLevel)}`}
+          disabled={hud.towerDisabled}
+          title={
+            hud.towerDisabled
+              ? 'Auf dieser Turm-Etage ist der Hütten-Aufsatz abgeschaltet.'
+              : `${ATTACHMENTS[hud.towerId].name} (Level ${hud.towerLevel}): ${describeAttachment(hud.towerId, hud.towerLevel)}`
+          }
           className={`flex w-full flex-col items-center justify-center rounded-2xl border-4 border-stone-900 px-1 py-2 text-stone-900 shadow-[0_5px_0_0_#1c1917] transition active:translate-y-1 active:shadow-none max-sm:rounded-xl max-sm:py-1 max-sm:shadow-[0_3px_0_0_#1c1917] sm:w-24 short:w-20 short:rounded-xl short:py-0.5 short:shadow-[0_3px_0_0_#1c1917] lg:w-32 ${
             hud.towerReady ? 'animate-pulse bg-yellow-300 hover:bg-yellow-200' : 'bg-stone-300 text-stone-500'
           }`}
@@ -587,7 +610,7 @@ export function GameScreen({
           <span className="text-3xl leading-none max-sm:text-2xl short:text-xl">{ATTACHMENTS[hud.towerId].icon}</span>
           <span className="text-center text-xs font-black leading-tight short:line-clamp-1 short:text-[10px] lg:text-sm">{ATTACHMENTS[hud.towerId].name}</span>
           <span className="text-xs font-bold tabular-nums">
-            {hud.towerReady ? 'WUFF! Bereit' : `lädt ${Math.ceil(hud.towerSecondsLeft)} s`}
+            {hud.towerDisabled ? '🚫 Abgeschaltet' : hud.towerReady ? 'WUFF! Bereit' : `lädt ${Math.ceil(hud.towerSecondsLeft)} s`}
           </span>
           <span className="mt-1 block h-2 w-full shrink-0 overflow-hidden rounded-full border border-stone-900 bg-stone-500 short:mt-0.5">
             <span

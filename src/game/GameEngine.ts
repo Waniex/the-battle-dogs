@@ -40,6 +40,7 @@ import {
   type HitResult,
 } from './combat';
 import { MAX_DEPLOY_LIMIT, stageBossTriggers, stageEnemies, type BossTrigger, type StageModifier } from '../data/stages';
+import { FLOOR_RULES } from '../data/towerFloors';
 import { ARENA, defenseLevel, type ArenaDefenseEntry } from './arena';
 import { DOJO, dojoRankForScore } from './dojo';
 import { dogStatMultiplier, type BattleSetup } from './progress';
@@ -54,6 +55,7 @@ import type {
   Effect,
   EffectKind,
   EnemyId,
+  FloorModifier,
   GameEvent,
   GameMode,
   GameStatus,
@@ -198,6 +200,8 @@ export class GameEngine {
   private defenderCooldowns: number[] = [];
 
   private cooldowns: Record<DogId, number> = freshCooldowns();
+  /** Gegnerarten, die in diesem Kampf (auch über Neustarts hinweg) erschienen sind; das Lexikon schaltet sie frei. */
+  private encountered = new Set<EnemyId>();
   private events: GameEvent[] = [];
   private spawnQueue: QueuedSpawn[] = [];
   /** Kampagne: Boss-Auftritte der Stage nach Schwelle absteigend; firedTriggers zählt die bereits erschienenen. */
@@ -364,6 +368,25 @@ export class GameEngine {
     return this.setup.stage.modifiers?.includes(modifier) === true;
   }
 
+  /** Sonderregel der Kratzbaum-Turm-Etage; null in allen anderen Kämpfen. */
+  get floorModifier(): FloorModifier | null {
+    return this.setup.stage.floorModifier ?? null;
+  }
+
+  hasFloorRule(rule: FloorModifier): boolean {
+    return this.floorModifier === rule;
+  }
+
+  /** Turm-Regel „Ohne Aufsatz“: Der Hütten-Aufsatz lädt nicht und lässt sich nicht auslösen. */
+  get towerDisabled(): boolean {
+    return this.hasFloorRule('NO_ATTACHMENT');
+  }
+
+  /** Gegnerarten, denen der Spieler in diesem Kampf begegnet ist, in Reihenfolge des ersten Auftritts. */
+  get encounteredEnemies(): EnemyId[] {
+    return [...this.encountered];
+  }
+
   /** Hunde, die eine Stage-Regel sperrt (NO_UBER: alle Ultra- und Legend-Seltenen). */
   isBlocked(id: DogId): boolean {
     return this.hasModifier('NO_UBER') && isUberRarity(getDogDef(id, this.setup.forms[id]).rarity);
@@ -375,6 +398,7 @@ export class GameEngine {
    */
   get deployLimit(): number {
     if (this.mode === 'DOJO') return Number.POSITIVE_INFINITY;
+    if (this.hasFloorRule('LONE_WOLF')) return FLOOR_RULES.loneWolfLimit;
     return this.hasModifier('MAX_DEPLOY_10') ? MAX_DEPLOY_LIMIT : MAX_PLAYER_UNITS;
   }
 
@@ -422,6 +446,10 @@ export class GameEngine {
   /** Löst den gewählten Hütten-Aufsatz aus, sobald er voll geladen ist. */
   fireTower(): boolean {
     if (this.status !== 'playing' || this.paused) return false;
+    if (this.towerDisabled) {
+      this.denyWithHint('Aufsatz auf dieser Etage abgeschaltet!');
+      return false;
+    }
     if (this.towerCharge < this.towerChargeSeconds) {
       this.events.push({ type: 'deny' });
       return false;
@@ -581,11 +609,18 @@ export class GameEngine {
 
   /** Lager des Fressnapfs auf einer Stufe, vergrößert durch den Quantum-Napf und das Leckerli-Silo. */
   private maxTreatsFor(level: number): number {
-    return Math.round(BOWL_LEVELS[level - 1].max * this.setup.bonuses.treatCap * siloMultiplier(this.setup.upgrades.silo));
+    const base = BOWL_LEVELS[level - 1].max * this.setup.bonuses.treatCap * siloMultiplier(this.setup.upgrades.silo);
+    return Math.round(base * this.turboTreatFactor);
   }
 
   get regenPerSecond(): number {
-    return BOWL_LEVELS[this.bowlLevel - 1].regen * regenMultiplier(this.setup.upgrades.regen) * this.setup.bonuses.regen;
+    const base = BOWL_LEVELS[this.bowlLevel - 1].regen * regenMultiplier(this.setup.upgrades.regen) * this.setup.bonuses.regen;
+    return base * this.turboTreatFactor;
+  }
+
+  /** Turm-Regel „Turbo-Chaos“: doppeltes Leckerli-Lager und doppelte Regeneration. */
+  private get turboTreatFactor(): number {
+    return this.hasFloorRule('TURBO_CHAOS') ? FLOOR_RULES.turboTreats : 1;
   }
 
   bowlUpgradeCost(): number | null {
@@ -645,7 +680,9 @@ export class GameEngine {
       enemiesDefeated: this.enemiesDefeated,
       towerId: this.setup.attachment.id,
       towerLevel: this.setup.attachment.level,
-      towerCharge: Math.min(1, this.towerCharge / this.towerChargeSeconds),
+      towerCharge: this.towerDisabled ? 0 : Math.min(1, this.towerCharge / this.towerChargeSeconds),
+      towerDisabled: this.towerDisabled,
+      floorModifier: this.floorModifier,
       towerReady: this.towerCharge >= this.towerChargeSeconds,
       towerSecondsLeft: Math.max(0, this.towerChargeSeconds - this.towerCharge),
       bossSpawned: this.bossSpawned,
@@ -701,7 +738,7 @@ export class GameEngine {
     }
 
     const chargeSeconds = this.towerChargeSeconds;
-    if (this.towerCharge < chargeSeconds) {
+    if (!this.towerDisabled && this.towerCharge < chargeSeconds) {
       this.towerCharge = Math.min(chargeSeconds, this.towerCharge + dt);
       if (this.towerCharge >= chargeSeconds) this.events.push({ type: 'towerReady' });
     }
@@ -714,6 +751,7 @@ export class GameEngine {
     this.updateShockwaves(dt);
     this.updateMortarShells(dt);
     for (const unit of this.units) this.updateUnit(unit, dt, true);
+    if (this.hasFloorRule('STRONG_WIND')) this.applyWind(dt);
     this.removeFinishedUnits();
     if (this.mode === 'DOJO') this.updateDojoSignals();
     this.checkResult();
@@ -929,9 +967,24 @@ export class GameEngine {
     return side === 'dog' ? this.setup.bonuses.statusResist : 1;
   }
 
-  /** Bewegungs- und Angriffstempo einer Seite (Himmelsflügel nur für Hunde). */
+  /** Bewegungs- und Angriffstempo einer Seite (Himmelsflügel nur für Hunde, Turbo-Chaos nur für Gegner). */
   private tempoFactor(side: Side): number {
-    return side === 'dog' ? this.setup.bonuses.speed : 1;
+    if (side === 'dog') return this.setup.bonuses.speed;
+    return this.hasFloorRule('TURBO_CHAOS') ? FLOOR_RULES.turboEnemySpeed : 1;
+  }
+
+  /** Turm-Regel „Schwerkraft“: Alle Einheiten laufen langsamer. */
+  private get gravityWalkFactor(): number {
+    return this.hasFloorRule('HEAVY_GRAVITY') ? 1 - FLOOR_RULES.gravitySlow : 1;
+  }
+
+  /** Turm-Regel „Starker Gegenwind“: drückt alle stehenden und laufenden Hunde Richtung Hütte. */
+  private applyWind(dt: number): void {
+    for (const unit of this.units) {
+      if (unit.side !== 'dog' || unit.hp <= 0 || unit.freezeTimer > 0) continue;
+      if (unit.state !== 'walk' && unit.state !== 'attack') continue;
+      unit.x = this.clampToLane(unit.x - FLOOR_RULES.windPush * dt);
+    }
   }
 
   /** Schadens-Faktor gegen Bosse und Katzen (Unterwelt-Knochen nur für Hunde). */
@@ -1258,6 +1311,7 @@ export class GameEngine {
       healTimer: healAura(def)?.interval ?? 0,
     };
     this.units.push(unit);
+    if (def.side === 'enemy' && def.id in ENEMIES) this.encountered.add(def.id as EnemyId);
     return unit;
   }
 
@@ -1336,7 +1390,7 @@ export class GameEngine {
           break;
         }
         const forward = unit.side === 'dog' ? 1 : -1;
-        const tempo = (unit.slowTimer > 0 ? STATUS.slowFactor : 1) * this.tempoFactor(unit.side);
+        const tempo = (unit.slowTimer > 0 ? STATUS.slowFactor : 1) * this.tempoFactor(unit.side) * this.gravityWalkFactor;
         unit.x += forward * unit.def.speed * tempo * dt;
         unit.x = this.clampToLane(unit.x);
         break;
@@ -1669,7 +1723,8 @@ export class GameEngine {
   /** Schleudert die Einheit in einer Parabel zurück und bricht ihren Angriff ab. */
   private startKnockback(unit: Unit, distance: number, height: number, duration: number): void {
     const backwards = unit.side === 'dog' ? -1 : 1;
-    const landing = this.clampToLane(unit.x + backwards * distance);
+    const flight = this.hasFloorRule('HEAVY_GRAVITY') ? distance * FLOOR_RULES.gravityKnockback : distance;
+    const landing = this.clampToLane(unit.x + backwards * flight);
     unit.state = 'knockback';
     unit.stateTime = 0;
     unit.hitDone = false;

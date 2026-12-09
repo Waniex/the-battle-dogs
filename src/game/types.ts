@@ -293,6 +293,9 @@ export interface Base {
  */
 export type GameMode = 'CAMPAIGN' | 'DOJO' | 'ARENA';
 
+/** Sonderregel einer Etage im Kratzbaum-Turm (Werte in data/towerFloors.ts). */
+export type FloorModifier = 'STRONG_WIND' | 'TURBO_CHAOS' | 'LONE_WOLF' | 'NO_ATTACHMENT' | 'HEAVY_GRAVITY';
+
 /** Im Dojo heißt 'won': Die Zeit ist abgelaufen und die Hundehütte steht noch. */
 export type GameStatus = 'playing' | 'won' | 'lost';
 
@@ -467,6 +470,10 @@ export interface HudSnapshot {
   towerCharge: number;
   towerReady: boolean;
   towerSecondsLeft: number;
+  /** Kratzbaum-Turm „Ohne Aufsatz“: Der Aufsatz ist in diesem Kampf abgeschaltet. */
+  towerDisabled: boolean;
+  /** Sonderregel der Turm-Etage; null in allen anderen Kämpfen. */
+  floorModifier: FloorModifier | null;
   bossSpawned: boolean;
   /** Arena: Leckerlis der gegnerischen Hütte (0 außerhalb der Arena). */
   enemyTreats: number;

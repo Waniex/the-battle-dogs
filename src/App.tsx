@@ -9,6 +9,23 @@ import { BoosterPanel } from './components/BoosterPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { BottomNav, type NavTab } from './components/BottomNav';
 import { DojoPanel } from './components/DojoPanel';
+import { EncyclopediaModal } from './components/EncyclopediaModal';
+import { ComicIntroModal } from './components/ComicIntroModal';
+import { TowerModal } from './components/TowerModal';
+import { claimAllLore, claimLore, comicDueOnHub, hasSeenComic, markComicSeen, recordEncounters, unclaimedLoreIds } from './game/codex';
+import {
+  applyTowerReward,
+  computeTowerReward,
+  milestoneText,
+  playableTowerFloor,
+  simulateTowerMonthReset,
+  syncTowerMonth,
+  towerState,
+  type TowerReward,
+} from './game/tower';
+import { FLOOR_MODIFIERS, TOWER_BADGE, getTowerFloor, type TowerFloorDef } from './data/towerFloors';
+import { comicForStage, comicForWorld, type ComicId } from './data/comics';
+import type { LoreId } from './data/lore';
 import {
   FEATURES,
   FEATURE_ORDER,
@@ -148,7 +165,7 @@ import {
 } from './game/season';
 import { arenaAttack, fetchDefenseLog, saveDefense, type AttackOutcome } from './lib/arena';
 
-import type { AttachmentId, DogForm, DogId, WorldNumber } from './game/types';
+import type { AttachmentId, DogForm, DogId, EnemyId, WorldNumber } from './game/types';
 import {
   SUBMIT_COOLDOWN_MS,
   bestDojoRun,
@@ -183,7 +200,8 @@ type BattleTarget =
   | { kind: 'event'; event: EventStageDef }
   | { kind: 'dojo' }
   | { kind: 'season' }
-  | { kind: 'arena'; opponent: ArenaOpponent; arena: ArenaDef };
+  | { kind: 'arena'; opponent: ArenaOpponent; arena: ArenaDef }
+  | { kind: 'tower'; floor: TowerFloorDef };
 
 type Screen =
   | { name: 'map' }
@@ -199,7 +217,7 @@ type Screen =
 type HubTab = Extract<NavTab, 'campaign' | 'modes' | 'more'>;
 
 /** Bereiche hinter den Reitern „Modi“ und „Mehr“; ein Reiter öffnet sich mit dem ersten freien Bereich. */
-const MODE_FEATURES: ReadonlyArray<FeatureId> = ['dojo', 'events', 'arena'];
+const MODE_FEATURES: ReadonlyArray<FeatureId> = ['dojo', 'tower', 'events', 'arena'];
 const MORE_FEATURES: ReadonlyArray<FeatureId> = ['leaderboard', 'clans', 'prestige'];
 
 /** Booster gibt es in Kampagnen-Stages und Event-Kämpfen; Dojo, Saison und Arena bleiben fair. */
@@ -211,6 +229,7 @@ function targetKey(target: BattleTarget): string {
   if (target.kind === 'stage') return `${target.stage.id}-star${target.star}`;
   if (target.kind === 'event') return target.event.id;
   if (target.kind === 'arena') return `arena-${target.opponent.id}-${target.opponent.revengeOf ?? 'fight'}`;
+  if (target.kind === 'tower') return `tower-${target.floor.floor}`;
   return target.kind;
 }
 
@@ -218,6 +237,7 @@ function targetArena(target: BattleTarget): ArenaDef {
   if (target.kind === 'stage') return starStage(target.stage, target.star);
   if (target.kind === 'event') return target.event;
   if (target.kind === 'arena') return target.arena;
+  if (target.kind === 'tower') return target.floor;
   return DOJO_ARENA;
 }
 
@@ -226,6 +246,7 @@ function targetHome(target: BattleTarget): { screen: Screen; label: string } {
   if (target.kind === 'event') return { screen: { name: 'events' }, label: 'Zum Kalender' };
   if (target.kind === 'arena') return { screen: { name: 'arena' }, label: 'Zur Arena' };
   if (target.kind === 'season') return { screen: { name: 'season' }, label: 'Zur Saison' };
+  if (target.kind === 'tower') return { screen: { name: 'map' }, label: 'Zum Turm' };
   return { screen: { name: 'map' }, label: 'Zur Karte' };
 }
 
@@ -382,6 +403,10 @@ export default function App() {
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [prestigeOpen, setPrestigeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [lexiconOpen, setLexiconOpen] = useState(false);
+  const [towerOpen, setTowerOpen] = useState(false);
+  /** Story-Comic, den der Spieler über die Weltkarte geöffnet hat. */
+  const [comicOpen, setComicOpen] = useState<ComicId | null>(null);
   /** Test-Modus „Alle Menüs sofort entsperren“ (Geräte-Einstellung). */
   const [unlockAll, setUnlockAll] = useState(loadUnlockAll);
   const [mapWorld, setMapWorld] = useState<WorldNumber>(() => currentStage(progressRef.current).world);
@@ -726,6 +751,84 @@ export default function App() {
     },
     [commit, sound, syncCloud, publishTicker],
   );
+
+  // ---------------------------------------------------------------- Kratzbaum-Turm, Lexikon und Comics
+
+  const handleTowerEnd = useCallback(
+    (floor: TowerFloorDef, won: boolean, enemyBaseHpRatio: number): TowerReward => {
+      const now = new Date();
+      const current = progressRef.current;
+      const reward = computeTowerReward(current, floor, won, enemyBaseHpRatio, now);
+      commit(applyTowerReward(current, floor, won, reward, now));
+      if (won) syncCloud();
+      if (reward.milestone) {
+        sound.capsuleOpen(reward.milestone.badge ? 'ultra' : 'super');
+        setRankToast(
+          reward.newBadge
+            ? `${TOWER_BADGE.icon} Turm bezwungen! Abzeichen „${TOWER_BADGE.name}“ erhalten: ${milestoneText(reward.milestone)}`
+            : `🏁 Meilenstein Etage ${floor.floor}: ${milestoneText(reward.milestone)}`,
+        );
+      }
+      return reward;
+    },
+    [commit, sound, syncCloud],
+  );
+
+  const openTower = useCallback(() => {
+    const synced = syncTowerMonth(progressRef.current, new Date());
+    if (synced !== progressRef.current) commit(synced);
+    setTowerOpen(true);
+  }, [commit]);
+
+  const handleSimulateTowerReset = useCallback(() => {
+    commit(simulateTowerMonthReset(progressRef.current, new Date()));
+  }, [commit]);
+
+  const handleEncounter = useCallback(
+    (enemies: EnemyId[]) => {
+      const next = recordEncounters(progressRef.current, enemies);
+      if (next !== progressRef.current) commit(next);
+    },
+    [commit],
+  );
+
+  const handleClaimLore = useCallback(
+    (id: LoreId) => {
+      const next = claimLore(progressRef.current, id);
+      if (!next) return;
+      sound.unlock();
+      sound.handle({ type: 'upgrade' });
+      commit(next);
+      syncCloud();
+    },
+    [commit, sound, syncCloud],
+  );
+
+  const handleClaimAllLore = useCallback(() => {
+    const { progress: next, count } = claimAllLore(progressRef.current);
+    if (count === 0) return;
+    sound.unlock();
+    sound.capsuleOpen(count >= 10 ? 'ultra' : 'super');
+    commit(next);
+    syncCloud();
+  }, [commit, sound, syncCloud]);
+
+  const handleComicDone = useCallback(
+    (id: ComicId) => {
+      commit(markComicSeen(progressRef.current, id));
+      setComicOpen(null);
+    },
+    [commit],
+  );
+
+  /** Verlässt Kampf oder Vorbereitung; aus dem Turm geht es zurück ins Turm-Fenster. */
+  const leaveTarget = useCallback((target: BattleTarget) => {
+    setScreen(targetHome(target).screen);
+    if (target.kind === 'tower') {
+      setHubTab('modes');
+      setTowerOpen(true);
+    }
+  }, []);
 
   // ---------------------------------------------------------------- Zwinger-Arena
 
@@ -1249,6 +1352,9 @@ export default function App() {
     const mode = target.kind === 'dojo' || target.kind === 'season' ? 'DOJO' : target.kind === 'arena' ? 'ARENA' : 'CAMPAIGN';
     // Nach einem Sieg ist die nächste Stage schon freigeschaltet, weil der Sieg sofort gespeichert wird.
     const nextStage = target.kind === 'stage' ? nextPlayableStage(progress, target.stage.id, target.star) : null;
+    // Turm: Nach einem Sieg steht die nächste Etage schon im Spielstand.
+    const towerNext = target.kind === 'tower' ? playableTowerFloor(progress, new Date()) : null;
+    const nextTowerFloor = towerNext && target.kind === 'tower' && towerNext.floor > target.floor.floor ? towerNext : null;
     return (
       <main className="min-h-screen bg-amber-50">
         {rankToastView}
@@ -1270,18 +1376,28 @@ export default function App() {
           onBattleEnd={(won, ratio, boosters) => {
             if (target.kind === 'stage') return handleBattleEnd(target.stage, target.star, won, ratio, boosters);
             if (target.kind === 'event') return handleEventEnd(target.event, won, ratio);
+            if (target.kind === 'tower') return handleTowerEnd(target.floor, won, ratio);
             return NO_REWARD;
           }}
+          onEncounter={handleEncounter}
           onDojoEnd={(score, wave) => handleDojoEnd(score, wave, target.kind === 'season')}
           onArenaEnd={target.kind === 'arena' ? (won) => handleArenaEnd(target.opponent, won) : undefined}
           exitLabel={home.label}
-          onExit={() => setScreen(home.screen)}
+          onExit={() => leaveTarget(target)}
           onNext={
             nextStage && target.kind === 'stage'
               ? () => setScreen({ name: 'prep', target: { kind: 'stage', stage: nextStage, star: target.star } })
-              : undefined
+              : nextTowerFloor
+                ? () => setScreen({ name: 'prep', target: { kind: 'tower', floor: nextTowerFloor } })
+                : undefined
           }
-          nextLabel={nextStage ? `Nächstes Level: ${nextStage.world}-${nextStage.number}` : undefined}
+          nextLabel={
+            nextStage
+              ? `Nächstes Level: ${nextStage.world}-${nextStage.number}`
+              : nextTowerFloor
+                ? `Nächste Etage: ${nextTowerFloor.floor}`
+                : undefined
+          }
         />
       </main>
     );
@@ -1332,6 +1448,15 @@ export default function App() {
         subtitle = `${opponent.ai ? 'KI-Rudel' : 'Verteidigungs-Team eines Spielers'} mit Hütten-Stufe ${houseLevel}. Die gegnerische Hütte schickt ihre Hunde der Reihe nach, sobald sie genug Leckerlis hat.`;
         info = `🏆 ${progress.arenaRating} gegen ${opponent.rating} · Sieg +${ARENA.winRating}, Niederlage −${ARENA.lossRating}`;
       }
+    } else if (target.kind === 'tower') {
+      const { floor } = target;
+      const rule = FLOOR_MODIFIERS[floor.floorModifier];
+      const state = towerState(progress, new Date());
+      title = `🗼 Kratzbaum-Turm · ${floor.name}`;
+      subtitle = `${rule.icon} ${rule.label}: ${rule.description}`;
+      const milestone = floor.milestone && floor.floor === state.floor ? floor.milestone : null;
+      info = `Sieg: ⭐ ${floor.xpReward} XP · 🦴 ${floor.boneReward}${milestone ? ` · 🏁 Meilenstein: ${milestoneText(milestone)}` : ''}`;
+      startLabel = `Etage ${floor.floor} betreten`;
     } else if (target.kind === 'season') {
       title = `🏆 Saison-Dojo ${seasonId(new Date())}`;
       subtitle = `Regel ${rule.id}: ${rule.name}. ${rule.description}`;
@@ -1360,13 +1485,17 @@ export default function App() {
     const boosterError =
       boosterTotal > progress.bones ? `Für die Booster fehlen ${boosterTotal - progress.bones} Goldene Knochen.` : null;
     if (boosterTotal > 0) startLabel = `${startLabel} (🦴 ${boosterTotal})`;
+    // Story-Comic beim ersten Betreten seiner Stage.
+    const prepComic = target.kind === 'stage' ? comicForStage(target.stage.id) : null;
+    const showPrepComic = prepComic !== null && !hasSeenComic(progress, prepComic) && !conflict;
     return (
       <div className="min-h-screen bg-amber-50">
         {topBar(home.label, () => {
           setBoosterChoice([]);
-          setScreen(home.screen);
+          leaveTarget(target);
         })}
         {conflictDialog}
+        {showPrepComic && <ComicIntroModal comic={prepComic} onClose={() => handleComicDone(prepComic)} />}
         <PrepScreen
           progress={progress}
           title={title}
@@ -1421,7 +1550,7 @@ export default function App() {
           onStart={() => handleStartBattle(target, chosenBoosters)}
           onBack={() => {
             setBoosterChoice([]);
-            setScreen(home.screen);
+            leaveTarget(target);
           }}
         />
       </div>
@@ -1563,6 +1692,10 @@ export default function App() {
   const continueStage = currentStage(progress);
   const continueDone = progress.clearedStages.includes(continueStage.id);
   const syncFailed = account !== null && syncStatus.state === 'error';
+  const loreWaiting = unclaimedLoreIds(progress).length;
+  const towerNow = towerState(progress, new Date());
+  // Comic über die Karte geöffnet, sonst ein fälliger (nach der ersten Wiedergeburt), sobald keine Dialoge offen sind.
+  const hubComic = comicOpen ?? (!conflict && !dailyOpen && announcements.length === 0 ? comicDueOnHub(progress) : null);
 
   return (
     <main className="flex min-h-screen flex-col items-center gap-3 bg-amber-50 p-3 pb-28 text-stone-900 sm:gap-4 sm:p-6 sm:pb-28 short:gap-2 short:p-2 short:pb-24">
@@ -1584,6 +1717,20 @@ export default function App() {
           >
             🎁
             {dailyReady && <span className="absolute -right-1.5 -top-1.5 h-3.5 w-3.5 rounded-full border-2 border-stone-900 bg-red-500" aria-hidden />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setLexiconOpen(true)}
+            aria-label={loreWaiting > 0 ? `Lexikon, ${loreWaiting} Belohnungen warten` : 'Lexikon'}
+            title="Lexikon: Hunde-Rudel und Gegner-Akte"
+            className="relative grid h-10 w-10 place-items-center rounded-xl border-4 border-stone-900 bg-white text-lg shadow-[0_3px_0_0_#1c1917] transition active:translate-y-0.5 active:shadow-none"
+          >
+            📖
+            {loreWaiting > 0 && (
+              <span className="absolute -right-2 -top-2 grid h-5 min-w-5 place-items-center rounded-full border-2 border-stone-900 bg-red-500 px-0.5 text-[10px] font-black text-white">
+                {loreWaiting > 99 ? '99+' : loreWaiting}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1679,6 +1826,27 @@ export default function App() {
           onClose={() => setPrestigeOpen(false)}
         />
       )}
+      {lexiconOpen && !conflict && (
+        <EncyclopediaModal
+          progress={progress}
+          onClaim={handleClaimLore}
+          onClaimAll={handleClaimAllLore}
+          onClose={() => setLexiconOpen(false)}
+        />
+      )}
+      {towerOpen && !conflict && (
+        <TowerModal
+          progress={progress}
+          now={new Date()}
+          onStart={(floor) => {
+            setTowerOpen(false);
+            setScreen({ name: 'prep', target: { kind: 'tower', floor } });
+          }}
+          onSimulateReset={handleSimulateTowerReset}
+          onClose={() => setTowerOpen(false)}
+        />
+      )}
+      {hubComic && <ComicIntroModal comic={hubComic} onClose={() => handleComicDone(hubComic)} />}
       {leaderboardOpen && !conflict && (
         <LeaderboardModal
           progress={progress}
@@ -1726,6 +1894,7 @@ export default function App() {
             star={mapStar}
             onStarChange={setMapStar}
             onPrepare={(stage, star) => setScreen({ name: 'prep', target: { kind: 'stage', stage, star } })}
+            onOpenComic={(world) => setComicOpen(comicForWorld(world))}
           />
         </>
       )}
@@ -1733,7 +1902,28 @@ export default function App() {
       {hubTab === 'modes' && (
         <section className="flex w-full max-w-6xl flex-col gap-3">
           <h2 className="text-2xl font-black">⚔️ Spielmodi</h2>
-          <div className="grid gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3">
+          <div className="grid gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-4">
+            {unlocked('tower') ? (
+              <button
+                type="button"
+                onClick={openTower}
+                className={`${MENU_TILE} bg-gradient-to-r from-indigo-700 to-violet-500 text-white`}
+              >
+                <span className={MENU_TILE_ICON} aria-hidden>
+                  🗼
+                </span>
+                <span className="min-w-0 leading-tight" style={{ textShadow: '0 1px 0 #1c1917' }}>
+                  <span className={MENU_TILE_TITLE}>Kratzbaum-Turm</span>
+                  <span className={`${MENU_TILE_SUB} tabular-nums`}>
+                    {towerNow.finished
+                      ? `${TOWER_BADGE.icon} Diesen Monat bezwungen!`
+                      : `Etage ${towerNow.floor}/50 · ${FLOOR_MODIFIERS[getTowerFloor(towerNow.floor).floorModifier].icon} ${FLOOR_MODIFIERS[getTowerFloor(towerNow.floor).floorModifier].label}`}
+                  </span>
+                </span>
+              </button>
+            ) : (
+              <LockedTile feature="tower" />
+            )}
             {unlocked('events') ? (
             <button
               type="button"

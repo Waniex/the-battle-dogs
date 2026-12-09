@@ -8,6 +8,35 @@ Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHu
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
 
+## Lexikon, Story-Comics, Kratzbaum-Turm und App-Installation (v14.0)
+
+- **📖 Lexikon** (Knopf oben rechts, roter Zähler = wartende Belohnungen): Reiter „Hunde-Rudel“ mit einer absurden
+  Geschichte für jede der 72 Hunde-Formen (Grundform, Evolution, True Form) und „Gegner-Akte“ für alle 26 Gegner.
+  Hunde-Formen öffnen sich mit Besitz bzw. Freischaltung der Form, Gegner nach der ersten Begegnung im Kampf. Jeder neue
+  Eintrag bringt einmalig **+10 Knochen** („+10 Knochen abholen“ oder „Alle Belohnungen abholen“). Texte:
+  `src/data/lore.ts`, Logik: `src/game/codex.ts`.
+- **💥 Story-Comics** (`src/data/comics.ts`, `ComicIntroModal.tsx`): drei Comics mit je drei Canvas-Panels, Sprechblasen
+  und Lautwörtern, gezeichnet mit denselben Figuren wie im Kampf. Sie starten beim ersten Betreten von Stage 1-1, 6-1
+  und 7-1 (der dritte auch nach der ersten Alpha-Wiedergeburt); Weiter, Überspringen, Pfeiltasten. Auf der Weltkarte
+  öffnet „Story-Comic ansehen“ den Comic des jeweiligen Kapitels.
+- **🗼 Kratzbaum-Turm** (Reiter Modi, frei nach Stage 2-1): 50 Etagen pro Kalendermonat, jeder Monat beginnt auf
+  Etage 1. Jede Etage hat eine Sonderregel, die im Turm-Fenster, in der Vorbereitung und im Kampf-HUD steht:
+  🌬️ Gegenwind (Hunde werden mit 18 px/s zurückgedrückt), ⚡ Turbo-Chaos (doppeltes Leckerli-Lager und -Tempo, Gegner
+  laufen und schlagen doppelt so schnell), 🐺 Einsamer Wolf (nur 1 Hund auf dem Feld, schwächere Gegner),
+  🚫 Ohne Aufsatz (Hütten-Aufsatz abgeschaltet), 🪨 Schwerkraft (alle Einheiten 35 % langsamer, halber Rückstoß).
+  Bosse auf jeder 5. Etage, drei Bosse auf dem Gipfel. Meilensteine (einmal je Kalendermonat): Etage 10 🦴 150 + 2×
+  Silber, 20 🦴 250 + 2× Gold, 30 🦴 400 + 1× Regenbogen, 40 🦴 600 + 2× Regenbogen, 50 🦴 1.500 (eine 10+1-Ziehung)
+  und das Abzeichen **Turm-Bezwinger**. „🧪 Test-Werkzeuge → Monats-Reset simulieren“ setzt den Turm auf Etage 1;
+  bereits gezahlte Meilensteine des Monats gibt es dabei nicht doppelt. Daten: `src/data/towerFloors.ts`, Logik:
+  `src/game/tower.ts`.
+- **📲 Als App installierbar (PWA):** `vite-plugin-pwa` erzeugt Manifest, Service Worker (Offline-Cache, automatische
+  Updates) und Icons (`public/icon-192.svg`, `public/icon-512.svg`). In den Einstellungen startet „App installieren“
+  die Installation (Chrome, Edge, Android); auf iPhone und iPad erklärt er den Weg „Teilen → Zum Home-Bildschirm“.
+  `sofort-spielen.html` (`npm run build:single`) bleibt eine einzelne Datei ohne Offline-Modus.
+- **Spielstand:** neue Felder `encounteredEnemies`, `claimedLoreIds`, `seenComics`, `towerMonthId`,
+  `towerCurrentFloor`, `towerFinished`, `towerMilestonesPaid`, `towerConquests`. Ältere Stände kennen automatisch alle
+  Gegner ihrer geschafften Stages, und Comics zu schon geschafften Stages gelten als gesehen.
+
 ## Dojo ohne Hunde-Limit (v13.2)
 
 - Im **Hundeschul-Dojo** und in der **Dojo-Saison** gibt es kein 15-Hunde-Limit mehr; das HUD zeigt „🐕 N auf dem Feld ·

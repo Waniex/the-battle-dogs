@@ -5,6 +5,7 @@ import {
   DEFAULT_DECK,
   DOGS,
   DOG_ORDER,
+  ENEMIES,
   DOG_TAG_ORDER,
   EVOLUTION_LEVEL,
   MAX_ATTACHMENT_LEVEL,
@@ -31,6 +32,7 @@ import {
   isStageId,
   stageFirstClearTags,
   rollTreasure,
+  stageEnemies,
   worldStages,
   type ArenaDef,
   type StageDef,
@@ -55,7 +57,10 @@ import {
   type ChestTier,
   type LocalClan,
 } from './clan';
-import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, GameMode, StageId, WorldNumber } from './types';
+import type { AttachmentId, CrazedDogId, DogForm, DogId, DogTagKind, EnemyId, GameMode, StageId, WorldNumber } from './types';
+import { isLoreId, type LoreId } from '../data/lore';
+import { COMIC_ORDER, COMIC_TRIGGER_STAGE, type ComicId } from '../data/comics';
+import { TOWER_FLOOR_COUNT, isTowerMonthId } from '../data/towerFloors';
 import { boosterCost, isBoosterAvailable, type BoosterId } from './boosters';
 import { FEATURE_ORDER, earnedFeatures, isFeatureUnlocked, type FeatureId } from './features';
 import { DEFAULT_HOUSE_SKIN, HOUSE_SKINS, HOUSE_SKIN_ORDER, isHouseSkinId, type HouseSkinId } from './houseSkins';
@@ -211,6 +216,22 @@ export interface Progress {
    * zurück, sobald sie wieder das Gesamtlevel TRUE_FORM_LEVEL erreichen.
    */
   trueFormRights: DogId[];
+  /** Ab v14: Gegner, die dem Spieler schon einmal begegnet sind (schaltet ihre Lexikon-Akte frei). */
+  encounteredEnemies: EnemyId[];
+  /** Ab v14: Lexikon-Einträge, deren Knochen-Belohnung schon abgeholt wurde. */
+  claimedLoreIds: LoreId[];
+  /** Ab v14: Story-Comics, die schon gezeigt wurden (starten dann nicht mehr von selbst). */
+  seenComics: ComicId[];
+  /** Ab v14: Kalendermonat (YYYY-MM) des aktuellen Kratzbaum-Turm-Durchgangs; '' = noch nie betreten. */
+  towerMonthId: string;
+  /** Ab v14: Etage, auf der der Turm in diesem Monat weitergeht (1 bis 50). */
+  towerCurrentFloor: number;
+  /** Ab v14: true, sobald im aktuellen Durchgang auch Etage 50 bezwungen ist. */
+  towerFinished: boolean;
+  /** Ab v14: ausgezahlte Turm-Meilensteine als „YYYY-MM:Etage“; je Kalendermonat zahlt jeder Meilenstein einmal. */
+  towerMilestonesPaid: string[];
+  /** Ab v14: Monate, in denen alle 50 Etagen bezwungen wurden (Turm-Bezwinger-Abzeichen). */
+  towerConquests: string[];
 }
 
 /** Höchster speicherbarer Dojo-Punktestand: passt in die Integer-Spalten der Bestenlisten. */
@@ -421,6 +442,14 @@ export function createDefaultProgress(): Progress {
     alphaCrystals: 0,
     prestigeUpgrades: createPrestigeUpgrades(),
     trueFormRights: [],
+    encounteredEnemies: [],
+    claimedLoreIds: [],
+    seenComics: [],
+    towerMonthId: '',
+    towerCurrentFloor: 1,
+    towerFinished: false,
+    towerMilestonesPaid: [],
+    towerConquests: [],
   };
 }
 
@@ -552,7 +581,7 @@ export function treasureFindChance(progress: Progress): number {
   return Math.min(1, TREASURE_FIND_CHANCE + treasureNoseBonus(progress.upgrades.treasureNose) + magnet);
 }
 
-function scaleXp(progress: Progress, xp: number): number {
+export function scaleXp(progress: Progress, xp: number): number {
   return Math.round(xp * xpFactor(progress));
 }
 
@@ -1538,7 +1567,44 @@ export function sanitizeProgress(raw: unknown): Progress {
     trueFormRights: Array.isArray(data.trueFormRights)
       ? owned.filter((id) => (data.trueFormRights as unknown[]).includes(id))
       : [],
+    // Ab v14: Ältere Stände kennen alle Gegner ihrer geschafften Stages, und Comics zu geschafften Stages gelten als gesehen.
+    encounteredEnemies: Array.isArray(data.encounteredEnemies)
+      ? ENEMY_IDS.filter((id) => (data.encounteredEnemies as unknown[]).includes(id))
+      : enemiesOfStages(clearedStages),
+    claimedLoreIds: Array.isArray(data.claimedLoreIds)
+      ? [...new Set((data.claimedLoreIds as unknown[]).filter(isLoreId))]
+      : [],
+    seenComics: Array.isArray(data.seenComics)
+      ? COMIC_ORDER.filter((id) => (data.seenComics as unknown[]).includes(id))
+      : COMIC_ORDER.filter((id) => clearedStages.includes(COMIC_TRIGGER_STAGE[id])),
+    towerMonthId: isTowerMonthId(data.towerMonthId) ? data.towerMonthId : '',
+    towerCurrentFloor: clampInt(data.towerCurrentFloor, 1, TOWER_FLOOR_COUNT, 1),
+    towerFinished: data.towerFinished === true,
+    towerMilestonesPaid: Array.isArray(data.towerMilestonesPaid)
+      ? [...new Set((data.towerMilestonesPaid as unknown[]).filter(isMilestoneKey))].sort().slice(-TOWER_PAID_KEPT)
+      : [],
+    towerConquests: Array.isArray(data.towerConquests)
+      ? [...new Set((data.towerConquests as unknown[]).filter(isTowerMonthId))].sort()
+      : [],
   };
+}
+
+const ENEMY_IDS = Object.keys(ENEMIES) as EnemyId[];
+
+/** So viele ausgezahlte Turm-Meilensteine merkt sich der Spielstand (5 je Monat, gut zwei Jahre). */
+const TOWER_PAID_KEPT = 120;
+
+function isMilestoneKey(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const [month, floor] = value.split(':');
+  return isTowerMonthId(month) && /^(10|20|30|40|50)$/.test(floor ?? '');
+}
+
+/** Alle Gegnerarten, die in diesen Stages vorkommen, in fester Reihenfolge. */
+function enemiesOfStages(stages: ReadonlyArray<StageId>): EnemyId[] {
+  const seen = new Set<EnemyId>();
+  for (const id of stages) for (const kind of stageEnemies(getStage(id))) seen.add(kind);
+  return ENEMY_IDS.filter((id) => seen.has(id));
 }
 
 function prestigeUpgradeRecord(value: (id: PrestigeUpgradeId) => number): PrestigeUpgrades {

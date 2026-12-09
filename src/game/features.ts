@@ -13,6 +13,7 @@ export type FeatureId =
   | 'attachments'
   | 'dojo'
   | 'leaderboard'
+  | 'tower'
   | 'events'
   | 'arena'
   | 'clans'
@@ -36,6 +37,7 @@ export const FEATURE_ORDER: ReadonlyArray<FeatureId> = [
   'attachments',
   'dojo',
   'leaderboard',
+  'tower',
   'events',
   'arena',
   'clans',
@@ -65,6 +67,12 @@ export const FEATURES: Record<FeatureId, FeatureDef> = {
     description: '3 Minuten Endlosmodus mit Rängen, Wochen-Saisons und Prämien.',
   },
   leaderboard: { name: 'Globale Bestenliste', icon: '📊', stage: 'w1-5', description: 'Miss dich mit allen Zwingern.' },
+  tower: {
+    name: 'Kratzbaum-Turm',
+    icon: '🗼',
+    stage: 'w2-1',
+    description: '50 Etagen mit verrückten Sonderregeln. Jeden Monat ein neuer Aufstieg mit Meilenstein-Prämien.',
+  },
   events: {
     name: 'Event-Kalender',
     icon: '📅',

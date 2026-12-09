@@ -96,13 +96,23 @@ interface WorldMapProps {
   star: StarLevel;
   onStarChange: (star: StarLevel) => void;
   onPrepare: (stage: StageDef, star: StarLevel) => void;
+  /** Öffnet den Story-Comic des Kapitels, zu dem diese Welt gehört. */
+  onOpenComic?: (world: WorldNumber) => void;
 }
 
 /**
  * Weltkarte: Kampagnen-Umschalter (erst ab Alpha-Prestige sichtbar), eine Blätter-Zeile für die Welten, je Welt ein
  * geschwungener Pfad mit 5 Stage-Knoten und darunter die Details der gewählten Stage mit Sterne-Stufe und Welt-Bonus.
  */
-export function WorldMap({ progress, world, onWorldChange, star: requestedStar, onStarChange, onPrepare }: WorldMapProps) {
+export function WorldMap({
+  progress,
+  world,
+  onWorldChange,
+  star: requestedStar,
+  onStarChange,
+  onPrepare,
+  onOpenComic,
+}: WorldMapProps) {
   const stages = worldStages(world);
   const worldDef = WORLDS.find((entry) => entry.id === world) ?? WORLDS[0];
   // Eine gewählte, aber in dieser Welt noch gesperrte Stufe fällt auf 1★ zurück.
@@ -215,6 +225,15 @@ export function WorldMap({ progress, world, onWorldChange, star: requestedStar, 
           <div className="absolute right-3 top-2 rounded-xl bg-stone-900/70 px-3 py-1 text-xs font-black text-white sm:text-sm">
             <span style={{ color: starColor }}>{star}★</span> {clearedCount}/5 geschafft
           </div>
+          {onOpenComic && (
+            <button
+              type="button"
+              onClick={() => onOpenComic(world)}
+              className="absolute bottom-2 left-3 z-10 rounded-xl border-2 border-stone-900 bg-yellow-300 px-2 py-0.5 text-xs font-black text-stone-900 shadow-[0_2px_0_0_#1c1917] transition hover:bg-yellow-200 active:translate-y-0.5 active:shadow-none sm:text-sm"
+            >
+              💥 Story-Comic ansehen
+            </button>
+          )}
 
           <svg className="absolute inset-0 h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
             <polyline

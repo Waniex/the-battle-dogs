@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { promptInstall, useInstallState } from '../lib/pwaInstall';
 
 interface SettingsModalProps {
   /** Beschriftung des Account-Knopfs, z. B. „☁️ Account / Cloud-Save“ oder die E-Mail mit Sync-Status. */
@@ -80,6 +81,7 @@ export function SettingsModal({
             <span className="text-xs text-stone-600">{muted ? 'Einschalten' : 'Ausschalten'}</span>
           </button>
         </div>
+        <InstallSection />
         <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl border-2 border-stone-900 bg-white p-3">
           <input
             type="checkbox"
@@ -97,6 +99,50 @@ export function SettingsModal({
           </span>
         </label>
       </div>
+    </div>
+  );
+}
+
+/** „App installieren“: echte Abfrage in Chrome, Edge und Android, Anleitung für Safari auf iPhone und iPad. */
+function InstallSection() {
+  const { canPrompt, installed, ios } = useInstallState();
+  const [hint, setHint] = useState<string | null>(null);
+
+  if (installed) {
+    return (
+      <p className="mt-3 rounded-xl border-2 border-stone-900 bg-emerald-100 px-3 py-2 text-sm font-black">
+        ✅ The Battle Dogs läuft als installierte App.
+      </p>
+    );
+  }
+
+  const install = () => {
+    if (canPrompt) {
+      setHint(null);
+      void promptInstall();
+    } else if (ios) {
+      setHint('Tippe in Safari unten auf „Teilen“ (Quadrat mit Pfeil) und dann auf „Zum Home-Bildschirm“.');
+    } else {
+      setHint('Öffne das Menü deines Browsers und wähle „App installieren“ oder „Zum Startbildschirm hinzufügen“.');
+    }
+  };
+
+  return (
+    <div className="mt-3">
+      <button
+        type="button"
+        onClick={install}
+        className="flex w-full items-center justify-between rounded-xl border-4 border-stone-900 bg-amber-300 px-3 py-2 text-sm font-black shadow-[0_3px_0_0_#1c1917] transition hover:bg-amber-200 active:translate-y-0.5 active:shadow-none"
+      >
+        <span className="whitespace-nowrap">📲 App installieren</span>
+        <span className="hidden text-right text-xs text-stone-700 sm:inline">Vollbild, eigenes Icon, offline spielbar</span>
+      </button>
+      {hint && (
+        <p role="status" className="mt-2 rounded-xl border-2 border-stone-900 bg-white px-3 py-2 text-xs font-bold">
+          {ios ? '🍏 ' : '💡 '}
+          {hint}
+        </p>
+      )}
     </div>
   );
 }
