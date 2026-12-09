@@ -369,8 +369,12 @@ export class GameEngine {
     return this.hasModifier('NO_UBER') && isUberRarity(getDogDef(id, this.setup.forms[id]).rarity);
   }
 
-  /** Höchstzahl eigener Hunde auf dem Feld: allgemein 15, mit der Stage-Regel MAX_DEPLOY_10 nur 10. */
+  /**
+   * Höchstzahl eigener Hunde auf dem Feld: allgemein 15, mit der Stage-Regel MAX_DEPLOY_10 nur 10.
+   * Im Dojo (auch in der Dojo-Saison) gibt es kein Limit, dort zählt nur, wie viel das Rudel austeilt.
+   */
   get deployLimit(): number {
+    if (this.mode === 'DOJO') return Number.POSITIVE_INFINITY;
     return this.hasModifier('MAX_DEPLOY_10') ? MAX_DEPLOY_LIMIT : MAX_PLAYER_UNITS;
   }
 

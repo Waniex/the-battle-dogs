@@ -8,6 +8,16 @@ Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHu
 (`.github/workflows/deploy.yml`). Supabase-URL und Publishable-Key stehen als Repository-Variablen
 `VITE_SUPABASE_URL` und `VITE_SUPABASE_ANON_KEY` unter Settings → Secrets and variables → Actions.
 
+## Dojo ohne Hunde-Limit (v13.2)
+
+- Im **Hundeschul-Dojo** und in der **Dojo-Saison** gibt es kein 15-Hunde-Limit mehr; das HUD zeigt „🐕 N auf dem Feld ·
+  kein Limit“. Kampagne, Events und Arena behalten 15 (bzw. 10 mit MAX_DEPLOY_10).
+- **Anti-Cheat angepasst:** `supabase/dojo_unlimited_v13.sql` ersetzt die Plausibilitätsgrenzen von `submit_dojo_score`:
+  Punkte ≤ Welle × 1.500.000 × (1 + Prestige × 0,1) und ≤ (3.000.000 + Deck-Stärke × 40.000) × (1 + Prestige × 0,1).
+  Die Werte stammen aus Simulationen der stärksten Decks ohne Limit (Level 50: bis ~6,9 Mio. Punkte, Prestige 20: bis
+  ~23 Mio.) mit Sicherheitsabstand. Die SQL-Datei muss **vor** dem Ausrollen im Supabase-SQL-Editor laufen.
+- Saison-Rekorde werden bis 2 Mrd. Punkte gespeichert (vorher 10 Mio.), Einreichungen werden auf diesen Wert begrenzt.
+
 ## Aufgeräumtes Hauptmenü (v13.1)
 
 - **Untere Navigationsleiste** mit fünf Reitern statt der Kachel-Wand: 🗺️ Kampagne · 🐕 Zwinger · 🎁 Kapseln ·
@@ -132,7 +142,8 @@ Jeder Push auf `main` baut und veröffentlicht das Spiel automatisch über GitHu
 - **Soft-Cap ab Level 30:** Bis Level 30 bringt jedes Level +10 % HP und Angriff, ab Level 31 nur noch +5 %
   (`dogStatMultiplier` in `src/game/progress.ts`). Level 30 = 390 %, Level 50 = 490 %.
 - **Höchstens 15 eigene Hunde gleichzeitig** auf dem Feld (`MAX_PLAYER_UNITS`); die Stage-Regel MAX_DEPLOY_10
-  senkt das weiter auf 10. Das HUD zählt mit und meldet „Rudel voll (15/15)“.
+  senkt das weiter auf 10. Das HUD zählt mit und meldet „Rudel voll (15/15)“. Im Dojo und in der Dojo-Saison gilt
+  ab v13.2 kein Limit.
 - **Echter Flächenschaden:** Alle Bosse sowie Saugroboter, Samurai-Luchs, Alchemisten-Perser und Katzen-Zeppelin
   treffen jeden Hund in ihrer Reichweite gleichzeitig.
 - **Neue Gegner-Fähigkeiten** (`src/game/combat.ts`):

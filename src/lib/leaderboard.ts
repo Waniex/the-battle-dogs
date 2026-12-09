@@ -1,6 +1,6 @@
 import { DECK_SIZE, DOG_ORDER } from '../game/config';
 import { sanitizePrestigeLevel } from '../game/prestige';
-import { totalDogLevel, type Progress } from '../game/progress';
+import { MAX_DOJO_SCORE, totalDogLevel, type Progress } from '../game/progress';
 import type { DogId } from '../game/types';
 import { PRESTIGE_COLUMN, supabase, withPrestigeFallback } from './supabaseClient';
 
@@ -175,7 +175,7 @@ export async function submitDojoScore(submission: ScoreSubmission): Promise<Subm
   if (wave < 1) return { status: 'skipped' };
   const { data, error } = await requireClient().rpc('submit_dojo_score', {
     p_trainer_name: submission.name,
-    p_score: Math.max(0, Math.floor(submission.run.score)),
+    p_score: Math.min(MAX_DOJO_SCORE, Math.max(0, Math.floor(submission.run.score))),
     p_wave_reached: wave,
     p_deck_snapshot: submission.run.deck.slice(0, DECK_SIZE),
     p_season_id: submission.seasonId,

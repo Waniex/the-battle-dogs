@@ -213,6 +213,9 @@ export interface Progress {
   trueFormRights: DogId[];
 }
 
+/** Höchster speicherbarer Dojo-Punktestand: passt in die Integer-Spalten der Bestenlisten. */
+export const MAX_DOJO_SCORE = 2_000_000_000;
+
 /** Ein speicherbares Deck mit Namen. */
 export interface DeckPreset {
   name: string;
@@ -1633,7 +1636,7 @@ function sanitizeSeasonRecords(raw: unknown): SeasonRecord[] {
     if (!isSeasonId(data.season)) continue;
     records = mergeSeasonRecord(records, {
       season: data.season,
-      score: clampInt(data.score, 0, 10_000_000, 0),
+      score: clampInt(data.score, 0, MAX_DOJO_SCORE, 0),
       wave: clampInt(data.wave, 0, 1000, 0),
       deck: sanitizeDogList(data.deck, DOG_ORDER),
     });

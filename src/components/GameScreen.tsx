@@ -311,11 +311,13 @@ export function GameScreen({
             className={`mt-0.5 rounded-md px-1.5 text-xs font-black tabular-nums short:text-[10px] ${
               hud.dogsOnField >= hud.deployLimit ? 'animate-pulse bg-red-600 text-white' : 'bg-stone-900 text-white'
             }`}
-            title="Höchstens so viele eigene Hunde gleichzeitig auf dem Feld"
+            title={Number.isFinite(hud.deployLimit) ? 'Höchstens so viele eigene Hunde gleichzeitig auf dem Feld' : 'Im Dojo gibt es kein Hunde-Limit'}
           >
-            {hud.dogsOnField >= hud.deployLimit
-              ? `Rudel voll (${hud.dogsOnField}/${hud.deployLimit})`
-              : `🐕 ${hud.dogsOnField} / ${hud.deployLimit} auf dem Feld`}
+            {!Number.isFinite(hud.deployLimit)
+              ? `🐕 ${hud.dogsOnField} auf dem Feld · kein Limit`
+              : hud.dogsOnField >= hud.deployLimit
+                ? `Rudel voll (${hud.dogsOnField}/${hud.deployLimit})`
+                : `🐕 ${hud.dogsOnField} / ${hud.deployLimit} auf dem Feld`}
           </div>
           {hud.boosters.length > 0 && <BoosterBadges boosters={hud.boosters} sniperCharge={hud.sniperCharge} />}
         </div>

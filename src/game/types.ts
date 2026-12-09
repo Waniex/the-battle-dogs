@@ -453,6 +453,7 @@ export interface HudSnapshot {
   /** Eigene Hunde, die gerade auf dem Feld kämpfen. */
   dogsOnField: number;
   /** Höchstzahl eigener Hunde auf dem Feld: allgemein 15, mit der Stage-Regel MAX_DEPLOY_10 nur 10. */
+  /** Höchstzahl eigener Hunde auf dem Feld; Infinity = kein Limit (Dojo). */
   deployLimit: number;
   /** Sekunden bis zum Auftritt des Sensenmann-Katers; null = kommt in diesem Kampf nicht (mehr). */
   suddenDeathIn: number | null;
