@@ -82,6 +82,10 @@ interface GameScreenProps {
   /** Beschriftung des Knopfs, der den Kampf verlässt, z. B. „Zur Karte" oder „Zum Kalender". */
   exitLabel?: string;
   onExit: () => void;
+  /** Kampagne: nach einem Sieg direkt zur nächsten Stage; fehlt, wenn es keine spielbare nächste Stage gibt. */
+  onNext?: () => void;
+  /** Beschriftung des Knopfs, z. B. „Nächstes Level: 1-3“. */
+  nextLabel?: string;
 }
 
 export function GameScreen({
@@ -103,6 +107,8 @@ export function GameScreen({
   onArenaEnd,
   exitLabel = 'Zur Karte',
   onExit,
+  onNext,
+  nextLabel = 'Nächstes Level',
 }: GameScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // Tempo, Auto-Rudel-CPU und Schadenszahlen merkt sich das Gerät über alle Kämpfe hinweg.
@@ -519,7 +525,12 @@ export function GameScreen({
             </div>
             <div className="mt-2 flex flex-wrap justify-center gap-3">
               {/* In der Arena zählt jeder Kampf einzeln; eine Revanche gibt es über eine neue Gegnersuche. */}
-              {!isArena && <BigButton onClick={restart}>Nochmal spielen</BigButton>}
+              {hud.status === 'won' && onNext && <BigButton onClick={onNext}>{`${nextLabel} ▶`}</BigButton>}
+              {!isArena && (
+                <BigButton variant={hud.status === 'won' && onNext ? 'secondary' : 'primary'} onClick={restart}>
+                  Nochmal spielen
+                </BigButton>
+              )}
               <BigButton variant={isArena ? 'primary' : 'secondary'} onClick={onExit}>
                 {exitLabel}
               </BigButton>

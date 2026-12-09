@@ -896,6 +896,16 @@ export function isStageUnlocked(progress: Progress, stageId: StageId, star: Star
   return !previous || clearedAt(progress, star).includes(previous.id);
 }
 
+/**
+ * Die Stage nach stageId auf derselben Sterne-Stufe, sofern sie schon spielbar ist; sonst null
+ * (letzte Stage, gesperrte Welt oder Stufe). Grundlage für den Knopf „Nächstes Level“ nach einem Sieg.
+ */
+export function nextPlayableStage(progress: Progress, stageId: StageId, star: StarLevel = 1): StageDef | null {
+  const index = STAGES.findIndex((stage) => stage.id === stageId);
+  const next = index >= 0 ? STAGES[index + 1] : undefined;
+  return next && isStageUnlocked(progress, next.id, star) ? next : null;
+}
+
 /** Erste Stage der Alpha-Dimension (7-1): Sie braucht keine Vorgänger-Stage, nur Prestige 1. */
 export function isAlphaGate(stage: Pick<StageDef, 'world' | 'number'>): boolean {
   return stage.world === ALPHA_FIRST_WORLD && stage.number === 1;

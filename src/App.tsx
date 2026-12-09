@@ -62,6 +62,7 @@ import {
   recommendedDeckLevel,
   donateToShrine,
   isAutoPilotUnlocked,
+  nextPlayableStage,
   kennelRank,
   payRankRewards,
   computeDojoReport,
@@ -1245,6 +1246,8 @@ export default function App() {
     const home = targetHome(target);
     const rule = seasonRule(new Date());
     const mode = target.kind === 'dojo' || target.kind === 'season' ? 'DOJO' : target.kind === 'arena' ? 'ARENA' : 'CAMPAIGN';
+    // Nach einem Sieg ist die nächste Stage schon freigeschaltet, weil der Sieg sofort gespeichert wird.
+    const nextStage = target.kind === 'stage' ? nextPlayableStage(progress, target.stage.id, target.star) : null;
     return (
       <main className="min-h-screen bg-amber-50">
         {rankToastView}
@@ -1272,6 +1275,12 @@ export default function App() {
           onArenaEnd={target.kind === 'arena' ? (won) => handleArenaEnd(target.opponent, won) : undefined}
           exitLabel={home.label}
           onExit={() => setScreen(home.screen)}
+          onNext={
+            nextStage && target.kind === 'stage'
+              ? () => setScreen({ name: 'prep', target: { kind: 'stage', stage: nextStage, star: target.star } })
+              : undefined
+          }
+          nextLabel={nextStage ? `Nächstes Level: ${nextStage.world}-${nextStage.number}` : undefined}
         />
       </main>
     );
